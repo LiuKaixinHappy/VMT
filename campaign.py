@@ -192,6 +192,18 @@ def file_sha(p):
         for b in iter(lambda:f.read(1024*1024),b''): h.update(b)
     return h.hexdigest()
 
+def verify_engine(root, meta, cache):
+    """Check the simulator identity against the manifest captured at launch."""
+    binary=meta["command"][0]
+    manifest=root/"binaries.json"
+    if manifest not in cache:
+        records=json.loads(manifest.read_text())
+        check(isinstance(records,dict) and records and
+              all(re.fullmatch("[0-9a-f]{64}",value) for value in records.values()),
+              ("invalid binary manifest",manifest))
+        cache[manifest]=records
+    check(cache[manifest].get(binary)==meta["binary"],("simulator hash",binary))
+
 def name(row):
     return '-'.join(row[k] for k in ("key","variant","mode"))
 

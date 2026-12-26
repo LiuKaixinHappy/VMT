@@ -27,12 +27,7 @@ def check(ref,paths,output,independent,complete=False):
             a,b=[c.run_one(d,row,False,True,None) for d in (ref,other)]
             sa,sb=[json.loads((d/tag/"spec.json").read_text()) for d in (ref,other)]
             for d,meta in ((ref,sa),(other,sb)):
-                binary=Path(meta["command"][0])
-                require(binary.parent==Path("/lab/binaries"),("binary path",binary))
-                exe=d.parent.parent/"binaries"/binary.name
-                if exe not in hashes:
-                    hashes[exe]=c.file_sha(exe)
-                require(hashes[exe]==meta["binary"],("hash",tag,exe))
+                c.verify_engine(d,meta,hashes)
                 require(json.loads((d/tag/"done.json").read_text())==a,("record drift",tag,d))
             require(a==b,(tag,[(k,a[k],b[k]) for k in a if a[k]!=b[k]]))
             if row["mode"] in ("fifo","vmt"):

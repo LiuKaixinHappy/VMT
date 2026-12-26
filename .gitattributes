@@ -4,3 +4,4 @@ runtime/*.gz binary
 *.patch -text whitespace=-blank-at-eol
 *.csv -text whitespace=cr-at-eol
 *.sha256 text eol=lf
+*.elf binary

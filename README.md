@@ -82,6 +82,8 @@ cd VMT
 
 每一组可列 1 到 8 个条目，按顺序循环补足或截断到 N。例如 `mixed` 的 4 进程队列为 A、B、A、B。可直接写满 8 个条目控制每个位置。`elf`、`cwd`、`stdin` 都相对负载根目录，默认工作目录为根目录。`args` 不含程序本身。可选检查字段为 `sha256`、`expected_insts` 和 `expected_stdout`，标准输出需包含实际换行。
 
+要先试输入文件，运行 `./run.sh tests/io 4 8`。这个[小例子](tests/io/batches.json)用同一个 ELF 交替接收两套参数、标准输入和工作目录。各进程实际读取文件，输出应交替为 `A:v1a` 和 `B:v2b`。
+
 **模型边界**。gem5 使用 SE 系统调用模拟。当前寄存器搬运模型覆盖整数和条件码，建议先用单线程、确定性、无动态加载器的标量程序，例如 `-static -no-pie` 的独立入口程序。浮点、SIMD、SVE 等未建模的目的寄存器会触发核验失败。程序需要支持在 SE 下独立运行并正常退出，模拟内存共 512 MiB。动态链接程序、直接提交的 trace、检查点、容器镜像以及依赖完整 Linux 内核的沙箱都需要先适配。这里尚未接入 agent 切片。
 
 输入目录只读挂载，只运行可信程序。输出目录含输入路径、命令行和进程输出，默认被 Git 忽略。不要把密钥或敏感参数作为测试输入。
@@ -97,12 +99,13 @@ cd VMT
 VMT_WORKERS=1 VMT_OUTPUT_DIR="$HOME/vmt-results" ./run.sh workloads 8
 ```
 
-用 Python 3.9+ 标准库复核结果。将 `RUN` 换成运行首部打印的新目录。内置负载可加 `--reference` 比对 [历史记录](reference/spreadL2.csv)，自定义负载请省略该选项。
+用 Python 3.9+ 标准库复核结果。将 `RUN` 换成运行首部打印的新目录。内置负载可加 `--reference`，同时核对 [37 条历史记录](reference/spreadL2.csv) 和 [新增的 3 条 SMT2 参考](reference/smt2-extra.csv) 中对应档位的周期、tick、指令数和主动换出次数。自定义负载请省略该选项。
 
 ```bash
 RUN=results/your-run-directory
 python3 -B scripts/check_run.py "$RUN" --reference
 python3 -B -m unittest discover -s tests
+./tests/integration.sh
 ```
 
 ### 修改微架构与复跑旧对照
@@ -125,4 +128,4 @@ python3 -B scripts/compare.py --audit
 ./reproduce.command checks '-stock$'
 ```
 
-`./reproduce.command all` 需要原版对照镜像或 `GEM5_BASE` 指向对应的 Linux 可执行文件。上游软件声明见 [licenses](licenses)。
+`./reproduce.command all` 需要原版对照镜像或 `GEM5_BASE` 指向对应的 Linux 可执行文件。全套包含 392 次仿真，用 `python3 -B scripts/verify_raw.py 结果目录` 逐项核对归档数据。这里的结果目录是运行 `all` 后打印的目录。上游软件声明见 [licenses](licenses)。

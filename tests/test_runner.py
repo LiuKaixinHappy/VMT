@@ -10,7 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "runner"))
 from workloads import resolve
 from report import compare
-from validate import matched
+from validate import EXIT, matched
+
+
+class ExitTests(unittest.TestCase):
+    def test_right_aligned_ticks_and_short_exits(self):
+        trace = (" 281500: system.cpu: T0 : syscall Calling exit(0)...\n"
+                 " 999999: system.cpu: T1 : syscall Calling exit_group(0)...\n"
+                 "1000000: system.cpu: T2 : syscall Calling exitGroup(23)...\n")
+        self.assertEqual(EXIT.findall(trace),[("281500","0","0"),("999999","1","0"),
+                                             ("1000000","2","23")])
 
 
 class QueueTests(unittest.TestCase):

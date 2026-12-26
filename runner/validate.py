@@ -6,7 +6,8 @@ import re
 
 from workloads import require, digest
 
-EXIT = re.compile(r"^(\d+): system\.cpu: T(\d+) : syscall Calling (?:exit|exit_group|exitGroup)\((-?\d+)\)", re.M)
+# gem5 right-aligns short timestamps in the syscall trace.
+EXIT = re.compile(r"^[ \t]*(\d+): system\.cpu: T(\d+) : syscall Calling (?:exit|exit_group|exitGroup)\((-?\d+)\)", re.M)
 END = re.compile(r"^END (\d+) exiting with last active thread context 0$", re.M)
 
 
@@ -15,9 +16,16 @@ def audit(out: Path, batch: list, mode: str):
     c = cfg["cpu"]
     n = len(batch)
     scheduled = mode in ("fifo", "vmt")
+    require((n in (4, 8) and scheduled) or (n == 2 and mode == "smt"), "unexpected batch size or mode")
     require(c["type"] == "BaseO3CPU" and c["numThreads"] == n and len(c["isa"]) == n
-            and all(x["type"] == "ArmISA" for x in c["isa"]), "not the requested ArmO3CPU")
+            and len(c["workload"]) == n and all(x["type"] == "ArmISA" for x in c["isa"]),
+            "not the requested ArmO3CPU")
     require(c["vmtSlots"] == (2 if scheduled else 0), "slot count")
+    extra = n - 2
+    registers = {"Int":320 + 42*extra, "Float":320, "Vec":320 + 44*extra,
+                 "VecPred":128 + 18*extra, "Mat":8 + extra, "CC":1600 + 6*extra}
+    require(all(c[f"numPhys{k}Regs"] == v for k, v in registers.items()),
+            "unexpected physical register budget")
     require(c["numROBEntries"] == 192 and c["LQEntries"] == c["SQEntries"] == 32
             and c["instQueues"][0]["numEntries"] == 64, "O3 capacity")
     require(all(c[k+"Width"] == 8 for k in ("fetch","decode","rename","dispatch","issue","commit"))
@@ -27,9 +35,17 @@ def audit(out: Path, batch: list, mode: str):
     require(cfg["clk_domain"]["clock"] == [500] and cfg["cache_line_size"] == 64 and
             all(cfg[k]["size"] == size and cfg[k]["assoc"] == 8
                 for k, size in [("icache",32768),("dcache",32768),("l2",262144)])
-            and cfg["mem"]["latency"] == 50000, "memory timing")
+            and cfg["mem"]["type"] == "SimpleMemory" and cfg["mem"]["latency"] == 50000
+            and cfg["mem"]["range"] == "0:536870912" and float(cfg["mem"]["bandwidth"]) == 37,
+            "memory timing")
+    cache_fields = ("tag_latency", "data_latency", "response_latency", "mshrs",
+                    "tgts_per_mshr", "write_buffers")
+    for k in ("icache", "dcache", "l2"):
+        reference = (8,8,2,32,16,16) if k == "l2" else (2,2,1,16,12,16)
+        require(tuple(cfg[k][field] for field in cache_fields) == reference, f"{k} timing")
     require(c["mmu"]["seAsidTiming"] and not c["mmu"]["seFlushOnSwap"]
-            and c["mmu"]["seDTlbSize"] == 64 and c["mmu"]["seWalkCycles"] == 40,
+            and c["mmu"]["seITlbSize"] == 32 and c["mmu"]["seDTlbSize"] == 64
+            and c["mmu"]["seWalkCycles"] == 40,
             "translation timing")
     if scheduled:
         require(c["vmtMissCycles"] == (32 if mode == "vmt" else 0)
@@ -55,6 +71,7 @@ def audit(out: Path, batch: list, mode: str):
     log = (out / "gem5.log").read_text(errors="replace")
     ticks, cycles = stat("simTicks"), stat("system.cpu.numCycles")
     require(cycles > 0 and stat("simFreq") == 10**12 and ticks > 0, "empty run or invalid clock")
+    require(ticks == (cycles - 1) * cfg["clk_domain"]["clock"][0], "inconsistent core cycle counter")
     require(END.findall(log) == [str(ticks)], "abnormal simulation end or tick budget reached")
     exits = EXIT.findall(log)
     require(len(exits) == n and {int(i) for _, i, _ in exits} == set(range(n)),
@@ -66,7 +83,10 @@ def audit(out: Path, batch: list, mode: str):
     for i, proc in enumerate(batch):
         observed = c["workload"][i]
         require(observed["pid"] == 101+i and observed["executable"] == proc["elf"]
-                and observed["cmd"] == [proc["elf"], *proc["args"]], f"PID/argv mismatch T{i}")
+                and observed["cmd"] == [proc["elf"], *proc["args"]]
+                and observed["cwd"] == proc["cwd"] and observed["input"] == proc.get("stdin","/dev/null")
+                and Path(observed["output"]).name == f"p{i}.txt"
+                and Path(observed["errout"]).name == f"p{i}.stderr", f"process configuration mismatch T{i}")
         output = out / f"p{i}.txt"
         if "expected_stdout" in proc:
             require(output.read_bytes() == proc["expected_stdout"].encode(), f"wrong stdout T{i}")
@@ -95,9 +115,11 @@ def audit(out: Path, batch: list, mode: str):
                 "per-process activity mismatch")
         slot_cycles = sum(v(k+"SlotCycles") for k in ("running","switch","drain","empty")) + rms("slotCycles")
         require(slot_cycles == 2 * cycles and v("switchSlotCycles") == 2 * switches, "slot cycle accounting")
+        require(rms("untrackedDests") == 0,
+                "unsupported register class in workload. Use integer-only ARM code without SIMD/FP.")
         require(rms("packets") == rms("responses") and rms("checked") == rms("restores")
                 and rms("packets") == rms("saves") + rms("restores")
-                and rms("untrackedDests") == 0 and rms("slotCycles") >= rms("nominalCycles")
+                and rms("slotCycles") >= rms("nominalCycles")
                 and rms("handoffChecks") == switches and rms("handoffWords") == 48 * switches,
                 "RMS response/handoff accounting")
         matches = set(re.findall(r"VMT_REG_FREE (.+)",log))
@@ -105,7 +127,8 @@ def audit(out: Path, batch: list, mode: str):
         free_regs = matches.pop()
         frames = re.findall(r"VMT_RMS tid=(\d+) pa=(0x[\da-f]+) scalarWords=48 page=(0x[\da-f]+) "
                             r"strideLines=7 lineBytes=64 offset=(\d+)",log)
-        require(len(frames) == n and len({p for _,_,p,_ in frames}) == n and
+        require(len(frames) == n and {int(i) for i,_,_,_ in frames} == set(range(n)) and
+                len({p for _,_,p,_ in frames}) == n and
                 all(int(off) == 7*64*int(i) and int(pa,16) == int(page,16) + int(off)
                     for i,pa,page,off in frames), "private RMS layout")
     # LAB_MAP is only logged for programs that actually write to the synthetic arena.

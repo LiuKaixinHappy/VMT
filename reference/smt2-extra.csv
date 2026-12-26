@@ -1,0 +1,4 @@
+key,mode,jobs,n,ticks,cycles,insts,switches
+lookup2,smt,"M0,S1",2,43904500,87810,111297,0
+bigmix2,smt,"L0,C1",2,1036098500,2072198,295074,0
+biglookup2,smt,"L0,S1",2,1074886000,2149773,295617,0

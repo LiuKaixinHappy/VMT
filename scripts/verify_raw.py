@@ -74,11 +74,7 @@ def verify(root):
             label=c.name(r)
             d=root/label
             meta=json.loads((d/"spec.json").read_text())
-            binary=meta["command"][0]
-            require(binary.startswith("/lab/binaries/") and ".." not in binary,("binary path",label))
-            if binary not in binaries:
-                binaries[binary]=c.file_sha(root.parent.parent/binary[len("/lab/"):])
-            require(meta["binary"]==binaries[binary],("binary hash",label))
+            c.verify_engine(root,meta,binaries)
             result=c.run_one(root,r,False,True,None)
             cached=json.loads((d/"done.json").read_text())
             require(result==cached,("saved result differs from raw data",label))
@@ -87,8 +83,9 @@ def verify(root):
             require(now==archived,(label,{k:(archived.get(k),v) for k,v in now.items()
                                              if archived.get(k)!=v}))
         print(f"Verified {suite} against {count} raw directories.")
-    for k,h in binaries.items():
-        print(h,k)
+    for engines in binaries.values():
+        for k,h in engines.items():
+            print(h,k)
     negative_checks(root)
 
 def verify_repeats(root):

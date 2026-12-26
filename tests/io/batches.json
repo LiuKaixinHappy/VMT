@@ -1,0 +1,30 @@
+{
+  "workloads": {
+    "argv stdin cwd": [
+      {
+        "elf": "input.elf",
+        "args": [
+          "A:"
+        ],
+        "stdin": "a/in",
+        "cwd": "a",
+        "expected_stdout": "A:v1a\n"
+      },
+      {
+        "elf": "input.elf",
+        "args": [
+          "B:"
+        ],
+        "stdin": "b/in",
+        "cwd": "b",
+        "expected_stdout": "B:v2b\n"
+      }
+    ]
+  },
+  "checks": {
+    "input.elf": {
+      "sha256": "b584d6256380604411404b277a7ddfa79193144d67061e53bf6d2c6e6eb809dc",
+      "expected_insts": 30
+    }
+  }
+}
