@@ -1,0 +1,128 @@
+# 跨进程 VMT · gem5 ARM O3
+
+在单核 ARM O3、两个执行槽上，测量同一批进程分别采用 FIFO 和 VMT 时的总周期。可直接运行仓库里的 8 组合成负载，也可以换成自己的 AArch64 程序。
+
+## 第一次运行
+
+安装 Git 和 Docker，启动 Docker 的 Linux 容器服务。在 macOS、Linux 或 WSL 的 Bash 终端执行以下命令。
+
+```bash
+git clone https://github.com/LiuKaixinHappy/VMT.git
+cd VMT
+./run.sh workloads 4 8
+```
+
+常规运行不需要准备 gem5 源码、交叉编译器或 Git LFS。脚本会使用锁定摘要的 Linux ARM64 Python 3.12 镜像，解压并核对仓库内的 gem5 25.1.0.1，再启动仿真。首次拉取镜像需要网络，仿真阶段关闭容器网络。
+
+| 目标 | 命令 |
+|---|---|
+| 只看 4 进程 | `./run.sh workloads 4` |
+| 只看 8 进程 | `./run.sh workloads 8` |
+| 两档一起跑 | `./run.sh workloads 4 8`，也可以省略两档数字或写 `4,8` |
+| 跑自己的程序 | `./run.sh "/path/to/my workloads" 4 8` |
+
+**4 和 8 是一批内的逻辑进程总数**，分别为两个执行槽的 2 倍、4 倍。每次均模拟一个 CPU 核。脚本只把相互独立的仿真并行提交，不会用并行的宿主进程充当模拟的进程。
+
+## 读结果
+
+终端首部会打印新目录 `results/<UTC 时间>-<随机串>/`。打开其中的 **`report.html`**，可以点每个周期数跳到原始 `stats.txt`。也可以直接读 **`summary.csv`**，每个负载一行。每次运行都会创建新目录。
+
+| 指标 | 计算方法 |
+|---|---|
+| `smt2_cycles` | 普通双线程 O3 只跑队列的头两个程序，作为两进程参考 |
+| `fifo_cycles_4`、`fifo_cycles_8` | 同一核处理相应的 N 个进程，两个槽只在进程退出后按队列补位 |
+| `vmt_cycles_4`、`vmt_cycles_8` | 执行相同的 N 个进程，长延迟读阻塞时可以主动换入候补进程 |
+| `speedup_N` | `FIFO(N) / VMT(N)`，大于 1 表示加速 |
+| `throughput_gain_pct_N` | `100 × (FIFO(N) / VMT(N) − 1)`，正值为吞吐提升 |
+| `time_saved_pct_N` | `100 × (1 − VMT(N) / FIFO(N))`，正值为周期节省 |
+| `switches_N` | VMT 主动换出次数，另在 `runs.csv` 的 `exit_refills` 记录退出补位 |
+
+总周期取最后一个进程退出时的 **`system.cpu.numCycles`**，两个槽共同经历的周期只算一次。FIFO 约束的是进程补位顺序，槽内依然使用乱序发射。每一档都以同样数量、顺序和输入的 FIFO 批次为基线。4 进程和 8 进程完成的工作量不同，两进程参考不参与收益计算。
+
+### 内置示例的参考结果
+
+下表用单核 2 GHz、L2 256 KiB、内存 50 ns、VMT 触发阈值 32 周期运行。收益列为吞吐变化，负值表示回退。共 40 次仿真，208 次进程退出，16 组配对。这些数值适用于合成程序，实际 agent 工作负载需单独测量。
+
+| 负载 | SMT2 | FIFO4 | VMT4 | 收益 4 | FIFO8 | VMT8 | 收益 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| cpu | 30,807 | 61,600 | 61,600 | +0.00% | 123,229 | 123,280 | -0.04% |
+| mem | 98,729 | 234,677 | 603,523 | -61.12% | 547,351 | 1,119,024 | -51.09% |
+| sym | 71,246 | 141,440 | 142,365 | -0.65% | 285,919 | 627,410 | -54.43% |
+| large | 2,306,130 | 4,562,139 | 3,056,957 | +49.24% | 9,097,484 | 6,823,785 | +33.32% |
+| mix | 83,696 | 124,921 | 117,061 | +6.71% | 251,848 | 635,191 | -60.35% |
+| lookup | 87,810 | 278,546 | 408,186 | -31.76% | 377,556 | 786,156 | -51.97% |
+| bigmix | 2,072,198 | 2,294,519 | 2,312,514 | -0.78% | 4,568,727 | 3,064,606 | +49.08% |
+| biglookup | 2,149,773 | 2,317,428 | 2,408,022 | -3.76% | 4,603,728 | 3,284,795 | +40.15% |
+
+`cpu` 是整数计算，`mem` 和 `large` 分别追踪 128 KiB 和 512 KiB 的依赖链，`sym` 查找散列表。`mix` 和 `lookup` 将 `mem` 分别与 `cpu` 和 `sym` 交错，`bigmix` 和 `biglookup` 将其中的 `mem` 换成 `large`。程序源文件在 [task.c](workloads/task.c)，顺序与预期值在 [batches.json](workloads/batches.json)。
+
+### 其他输出
+
+- `pairs.csv` 每档一行，含 `saved_cycles = FIFO − VMT`。`runs.csv` 每次仿真一行，`processes.csv` 每个进程一行，包含退出时间、指令数、换出次数和校验值。
+- `settings.json` 保存仿真器和配置文件摘要、参数及运行限制。`results.json` 是结构化结果。`raw/序号/` 下保存任务清单以及 `smt2`、`fifo4`、`vmt4`、`fifo8`、`vmt8` 各自的命令、配置、日志、标准输出、错误输出和统计。
+- 失败时脚本返回非零状态。出现超时、非零退出、进程数错误、输出或提交指令数不一致、槽预算或状态搬运核对失败时，相应配对不计算收益。可看 `errors.csv` 和对应的 `gem5.log`。两进程参考单独校验。
+
+## 换成自己的负载
+
+**目录模式**。将编译好的静态、非 PIE、64 位小端 Linux AArch64 ELF 放入同一个目录，程序可以没有扩展名。脚本递归发现 ELF，每个文件生成一行。每行把同一程序分别装载为 N 个独立的 gem5 `Process`，PID 为 101 起的连续整数，地址空间和输出相互独立。
+
+**清单模式**。要混排不同的程序或指定参数，在负载目录根部加入 `batches.json`。只运行其中列出的负载。例如目录中有 `bin/a`、`bin/b`、`input.txt` 时可使用以下清单。
+
+```json
+{
+  "workloads": {
+    "only-a": ["bin/a"],
+    "mixed": [
+      {"elf": "bin/a", "args": ["--count", "32"], "cwd": "."},
+      {"elf": "bin/b", "stdin": "input.txt"}
+    ]
+  }
+}
+```
+
+每一组可列 1 到 8 个条目，按顺序循环补足或截断到 N。例如 `mixed` 的 4 进程队列为 A、B、A、B。可直接写满 8 个条目控制每个位置。`elf`、`cwd`、`stdin` 都相对负载根目录，默认工作目录为根目录。`args` 不含程序本身。可选检查字段为 `sha256`、`expected_insts` 和 `expected_stdout`，标准输出需包含实际换行。
+
+**模型边界**。gem5 使用 SE 系统调用模拟。当前寄存器搬运模型覆盖整数和条件码，建议先用单线程、确定性、无动态加载器的标量程序，例如 `-static -no-pie` 的独立入口程序。浮点、SIMD、SVE 等未建模的目的寄存器会触发核验失败。程序需要支持在 SE 下独立运行并正常退出，模拟内存共 512 MiB。动态链接程序、直接提交的 trace、检查点、容器镜像以及依赖完整 Linux 内核的沙箱都需要先适配。这里尚未接入 agent 切片。
+
+输入目录只读挂载，只运行可信程序。输出目录含输入路径、命令行和进程输出，默认被 Git 忽略。不要把密钥或敏感参数作为测试输入。
+
+## 运行环境与复核
+
+- **Apple Silicon 或 Linux ARM64** 直接运行仓库中的 Linux ARM64 模拟器。实测整个示例结果目录约 28 MiB。建议预留至少 1 GiB 磁盘给仓库、镜像和一次标准结果，Docker 虚拟机自身另计。
+- **其他宿主架构** 优先使用本机已有的 `arm-o3-vmt:25.1.0.1`，否则先试 Docker 的 Linux ARM64 运行支持。若不可用，脚本调用 [build.sh](build.sh) 在 Docker 中编译适配宿主的 gem5。此路径还需要 `curl`、可访问 GitHub 和 Debian 的网络，建议准备 10 GiB 以上磁盘和 8 GiB 以上内存，首次编译可能耗时数小时。模拟的 ISA 始终为 ARM。
+- 可用 `VMT_OUTPUT_DIR` 指定结果父目录，`VMT_WORKERS` 设置并行仿真数，默认 2。`VMT_TIMEOUT` 是每次仿真的宿主超时秒数，默认 3600。`VMT_MAX_TICKS` 是每次仿真的模拟 tick 上限，默认 50000000000。
+- 可用 `VMT_IMAGE` 指定本地 Linux ARM64 Python 3.12 运行镜像。`VMT_NATIVE_IMAGE` 指定带 `/usr/local/bin/gem5.opt` 的本机构建镜像。Linux 上也可用 `VMT_GEM5` 指向已打补丁的兼容二进制直接运行，需 Python 3.9+。原生模式无 Docker 隔离，绝对路径长度可能影响初始栈布局，精确比对建议沿用默认容器和挂载点。
+
+```bash
+VMT_WORKERS=1 VMT_OUTPUT_DIR="$HOME/vmt-results" ./run.sh workloads 8
+```
+
+用 Python 3.9+ 标准库复核结果。将 `RUN` 换成运行首部打印的新目录。内置负载可加 `--reference` 比对 [历史记录](reference/spreadL2.csv)，自定义负载请省略该选项。
+
+```bash
+RUN=results/your-run-directory
+python3 -B scripts/check_run.py "$RUN" --reference
+python3 -B -m unittest discover -s tests
+```
+
+### 修改微架构与复跑旧对照
+
+[微架构说明](core/ARCHITECTURE.md) 描述了取指准入、长延迟读检测、冲刷、唤醒、寄存器搬运和跨地址空间切换。单核 ROB 192、IQ 64、LQ/SQ 各 32，L1I/L1D 各 32 KiB。每次主动切换计入 2 周期 ASID 成本和真实缓存访问的寄存器搬运，切换期间占用原槽。完整配置见 [experiment.py](experiment.py)。
+
+```bash
+./build.sh vmt
+VMT_NATIVE_IMAGE=arm-o3-vmt:25.1.0.1 ./run.sh workloads 4 8
+```
+
+[构建脚本](scripts/prepare-source.sh) 校验 [gem5 v25.1.0.1](https://github.com/gem5/gem5/tree/v25.1.0.1) 归档、应用 [VMT 补丁](core/gem5-v25.1.0.1-vmt.patch) 并核对源文件和优化选项。`GEM5_ARCHIVE` 可指定同一上游归档，`JOBS` 指定构建并发，默认为 2。`core/src` 是便于阅读的对应文件。修改模型时可以先执行 `./scripts/prepare-source.sh gem5.tar.gz ./build vmt`，再在展开的源码树中修改并编译。只改镜像外的源文件不会改变已有二进制。
+
+历史数据保存在 [data](data)。主脚本按整核周期计算收益，旧版对照按退出 tick 计算，边界的一个周期可能带来末位差别。以下命令分别核查历史表、复跑一组历史对照和重建额外的双线程原版对照。日常运行 `run.sh` 不需要构建 `base`。
+
+```bash
+python3 -B scripts/compare.py --audit
+./reproduce.command full '^mem4-(noTLB-vmt|cache-(fifo|vmt))$'
+./build.sh base
+./reproduce.command checks '-stock$'
+```
+
+`./reproduce.command all` 需要原版对照镜像或 `GEM5_BASE` 指向对应的 Linux 可执行文件。上游软件声明见 [licenses](licenses)。

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Bash 3.2+ on macOS, Linux or WSL. All workloads execute inside the simulator.
+set -euo pipefail
+usage() {
+    cat <<'USAGE'
+Usage: ./run.sh WORKLOAD_DIR [4|8|4,8|4 8]
+       ./run.sh workloads            # bundled suite, both batch sizes
+       ./run.sh /path/to/my-elfs 4   # SMT2 reference + FIFO4 + VMT4
+       ./run.sh workloads 4 8        # both matched comparisons
+4 and 8 count logical processes on one two-slot ARM O3 core.
+Input: batches.json or a directory of static Linux AArch64 ELF programs.
+Outputs: summary.csv, pairs.csv, runs.csv, processes.csv, report.html and raw/.
+VMT_OUTPUT_DIR sets the results parent. VMT_WORKERS defaults to 2.
+USAGE
+}
+fail() { printf 'run.sh: %s\n' "$*" >&2; exit 2; }
+if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then usage; exit 0; fi
+[[ -d "$1" ]] || fail "workload directory not found: $1"
+root="$(cd "$(dirname "$0")" && pwd -P)"
+inputs="$(cd -- "$1" && pwd -P)"
+shift
+case "$*" in
+    ''|'4 8'|'8 4'|'4,8'|'8,4'|both) sizes=4,8 ;;
+    4|8) sizes="$1" ;;
+    *) fail "expected 4, 8, or 4,8. See ./run.sh --help." ;;
+esac
+workers="${VMT_WORKERS:-2}"
+ticks="${VMT_MAX_TICKS:-50000000000}"
+timeout_s="${VMT_TIMEOUT:-3600}"
+[[ "$workers" =~ ^[1-9][0-9]?$ ]] || fail "VMT_WORKERS must be 1 to 99"
+[[ "$ticks" =~ ^[1-9][0-9]*$ && "$timeout_s" =~ ^[1-9][0-9]*$ ]] || fail "VMT_MAX_TICKS and VMT_TIMEOUT must be positive integers"
+outbase="${VMT_OUTPUT_DIR:-$root/results}"
+mkdir -p -- "$outbase"
+outbase="$(cd -- "$outbase" && pwd -P)"
+make_output() {
+    out="$(mktemp -d "$outbase/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
+    printf 'Results: %s\n' "$out"
+}
+options=(--sizes "$sizes" --workers "$workers" --max-ticks "$ticks" --timeout "$timeout_s")
+if [[ -n "${VMT_GEM5:-}" ]]; then
+    [[ -f "$VMT_GEM5" && -x "$VMT_GEM5" ]] || fail 'VMT_GEM5 must point to a patched executable'
+    command -v python3 >/dev/null || fail 'native mode needs Python 3.9+'
+    make_output
+    exec python3 -B "$root/runner/run.py" --inputs "$inputs" --output "$out" \
+        --gem5 "$VMT_GEM5" "${options[@]}"
+fi
+source "$root/scripts/docker-runtime.sh"
+# Only runtime, configuration, input and this run's output are visible to the job.
+make_output
+exec docker run ${target[@]+"${target[@]}"} "${startup[@]}" -v "$root/runner:/project/runner:ro" \
+    -v "$root/experiment.py:/project/experiment.py:ro" -v "$root/runtime:/project/runtime:ro" \
+    -v "$inputs:/project/workloads:ro" -v "$out:/out:rw" -w /project \
+    "$image" python3 -B runner/run.py --inputs /project/workloads --output /out \
+    "${engine[@]}" "${options[@]}"

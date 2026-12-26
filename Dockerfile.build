@@ -1,0 +1,22 @@
+# Compiles on the Docker host's architecture. Guest ISA is always ARM.
+ARG PY_IMAGE=python@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de
+FROM ${PY_IMAGE} AS build
+ARG JOBS=2
+ARG KIND=vmt
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential clang-19 lld-19 m4 scons python3-dev zlib1g-dev \
+      pkg-config ca-certificates patch git libboost-dev libboost-iostreams-dev && \
+    ln -sf /usr/bin/ld.lld-19 /usr/local/bin/ld.lld
+WORKDIR /src
+COPY gem5.tar.gz ./
+COPY core ./core
+COPY scripts/prepare-source.sh ./scripts/
+RUN bash scripts/prepare-source.sh gem5.tar.gz /src "$KIND"
+WORKDIR /src/gem5-25.1.0.1
+RUN CC=clang-19 CXX=clang++-19 scons -j"$JOBS" build/ARMLAB/gem5.opt \
+      --linker=lld --without-tcmalloc --no-compress-debug \
+      PYTHON_CONFIG=/usr/local/bin/python3-config
+FROM ${PY_IMAGE}
+COPY --from=build /src/gem5-25.1.0.1/build/ARMLAB/gem5.opt /usr/local/bin/gem5.opt
+RUN /usr/local/bin/gem5.opt --help >/dev/null

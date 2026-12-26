@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>跨进程 VMT · 双槽实验对照</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--paper:#faf9f5;--ink:#1f2b2b;--sub:#536565;--edge:#d4dcd9;--well:#edf0eb;--up:#006c57;--down:#ad402c;--blue:#546b9a;--green:#00816b;--focus:#9b5e19}
+@media(prefers-color-scheme:dark){:root{--paper:#141b1b;--ink:#e5eeea;--sub:#acbebb;--edge:#384645;--well:#23302e;--up:#6cdebf;--down:#ff9687;--blue:#9daee3;--green:#4fc5a4;--focus:#fdc574}}
+body{font:15px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif;color:var(--ink);background:var(--paper);margin:0;font-variant-numeric:tabular-nums}
+main{max-width:1030px;margin:auto;padding:40px 28px 64px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,4vw,38px);letter-spacing:-.03em;line-height:1.35;margin:.25em 0}h2{font-size:20px}h3{font-size:16px}
+.caption{font-size:13px;color:var(--sub)}.topline{text-transform:uppercase;font-size:12px;font-weight:650;letter-spacing:.12em;color:var(--up)}
+header{padding-bottom:22px;border-bottom:2px solid var(--ink)}
+.controls{display:flex;flex-wrap:wrap;gap:18px;margin:22px 0 14px}
+label{display:flex;flex-direction:column;gap:4px;color:var(--sub);font-size:13px}
+select{font:inherit;font-size:15px;min-height:42px;background:var(--paper);border:1px solid var(--edge);color:var(--ink);border-radius:6px;padding:6px 11px;max-width:100%}
+label:last-child{min-width:0;flex:1 1 240px;max-width:440px}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:right;padding:10px 8px;border-bottom:1px solid var(--edge);line-height:1.4}
+thead th{color:var(--sub);font-size:13px;font-weight:500;vertical-align:bottom}
+tr>:first-child{text-align:left;padding-left:4px}tr>:last-child{padding-right:4px}
+tbody th{font-weight:500}tr.selected{background:var(--well)}button{background:none;color:inherit;border:0;padding:5px 0;font:inherit;text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--sub);text-underline-offset:4px}
+tr.selected button{font-weight:650;text-decoration-thickness:2px;color:var(--up)}
+.up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--sub)}.delta{font-weight:650;white-space:nowrap}
+.meter{position:relative;width:100%;height:14px;background:linear-gradient(to right,transparent calc(50% - 1px),var(--sub) calc(50% - 1px),var(--sub) calc(50% + 1px),transparent calc(50% + 1px))}
+.meter span{display:block;position:absolute;top:2px;bottom:2px;background:currentColor;min-width:1px}
+.barcol{width:20%;padding-inline:12px}
+.foot{padding-top:10px;color:var(--sub);font-size:13px}
+.section{margin-top:32px}.titleline{display:flex;align-items:baseline;justify-content:space-between;gap:6px 20px;flex-wrap:wrap;margin-bottom:10px}
+.lead{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:18px 0 20px}
+.lead div{padding-top:8px;border-top:1px solid var(--edge)}
+.lead strong{display:block;font-size:clamp(19px,3.2vw,27px);font-weight:550;letter-spacing:-.02em;margin:2px 0}
+.legend{display:flex;gap:17px;flex-wrap:wrap;margin-bottom:5px;font-size:13px;color:var(--sub)}
+.legend i{display:inline-block;width:14px;height:9px;margin-right:6px}
+.base{background:var(--blue)}.experiment{background:var(--green)}
+.track{height:24px;display:flex;flex-direction:column;justify-content:center;gap:4px;background:repeating-linear-gradient(to right,var(--edge),var(--edge) 1px,transparent 1px,transparent 25%)}
+.track b{height:7px;display:block}.plots{width:42%}
+.job{font-family:ui-monospace,monospace}
+.meta{margin-top:8px;line-height:1.8;overflow-wrap:anywhere}
+details{margin-top:22px;border-block:1px solid var(--edge);padding:12px 0}summary{font-weight:550;cursor:pointer}
+details table{margin-top:10px}details tr:last-child>*{border-bottom:0}footer{display:flex;gap:12px;align-items:baseline;justify-content:space-between;flex-wrap:wrap;padding-top:20px}
+@media(max-width:700px){main{padding:24px 14px 40px}.barcol,.hidden-narrow{display:none}.lead{gap:10px}.plots{width:28%}td,th{padding:9px 4px}.controls{gap:10px}.caption,.foot{font-size:12px}table,thead th{font-size:12px}.lead strong{font-size:19px}button{min-height:36px}select{font-size:16px}label:last-child{max-width:100%}}
+@media(max-width:440px){.plots{display:none}.lead strong{font-size:17px}.lead{gap:6px}td,th{padding:9px 3px}.titleline h2{font-size:18px}main{padding-inline:10px}}
+@media print{.controls{display:none}body{background:white;color:black}.section,table{break-inside:avoid}main{padding:0}button{text-decoration:none}*{print-color-adjust:exact}}
+</style>
+<main>
+  <header>
+    <div class="topline">gem5 · ARM O3 · 2 GHz · 单核双槽</div>
+    <h1>跨进程 VMT 的收益与等待时间</h1>
+    <p>同一批独立进程，比较长延迟读时换入候补进程与仅在退出时补位的 FIFO。全部时间均为模拟微秒。</p>
+  </header>
+  <div class="controls">
+    <label>进程数<select id="n"></select></label>
+    <label>实验条件<select id="variant"></select></label>
+  </div>
+  <section aria-labelledby="rank-title">
+    <div class="titleline"><h2 id="rank-title">相对 FIFO 的批次吞吐变化</h2><span id="config" class="caption"></span></div>
+    <table>
+      <thead><tr><th>合成负载</th><th>FIFO<br>µs</th><th>VMT<br>µs</th><th class="barcol">减慢 ← 0 → 加快</th><th>吞吐变化</th><th class="hidden-narrow">时间节省</th></tr></thead>
+      <tbody id="ranks"></tbody>
+    </table>
+    <p class="foot">选择负载名称可查看每个进程的完成时间。吞吐变化按相同工作量计算，耗时减少 50% 对应吞吐增加 100%。</p>
+  </section>
+  <section class="section" aria-labelledby="case" aria-live="polite">
+    <div class="titleline"><h2 id="case"></h2><span id="caseid" class="caption"></span></div>
+    <div class="lead">
+      <div><p class="caption">批次加速比</p><strong id="speed"></strong><p class="caption">FIFO 耗时 ÷ VMT 耗时</p></div>
+      <div><p class="caption">平均退出时间节省</p><strong id="mean"></strong><p class="caption" id="meanTimes"></p></div>
+      <div><p class="caption">更早完成的进程</p><strong id="earlier"></strong><p class="caption" id="first"></p></div>
+    </div>
+    <div class="legend"><span><i class="base"></i>FIFO</span><span><i class="experiment"></i>VMT</span><span>从整批入队到各进程退出</span></div>
+    <table>
+      <thead><tr><th>进程</th><th class="plots" id="scale"></th><th>FIFO µs</th><th>VMT µs</th><th>提前 µs</th></tr></thead>
+      <tbody id="jobs"></tbody>
+    </table>
+    <p class="caption meta" id="costs"></p>
+    <details open>
+      <summary>切换、缓存与地址翻译</summary>
+      <table>
+        <thead><tr><th>计数器</th><th>FIFO</th><th>VMT</th></tr></thead>
+        <tbody id="metrics"></tbody>
+      </table>
+    </details>
+  </section>
+  <footer class="caption"><span id="scope"></span><span>固定工作量 · 冷启动 · 含初始化和退出 · 无 Agent 切片</span></footer>
+</main>
+<script type="application/json" id="dataset">%%PAIR_DATA%%</script>
+<script>
+(()=>{
+  "use strict";
+  const $=id=>document.getElementById(id), rows=JSON.parse($("dataset").textContent);
+  const names={mem:"依赖访存 128 KiB",large:"依赖访存 512 KiB",sym:"符号查找",cpu:"整数计算",mix:"128 KiB ＋ 计算",bigmix:"512 KiB ＋ 计算",lookup:"128 KiB ＋ 查找",biglookup:"512 KiB ＋ 查找",memback:"访存 · 倒序",symback:"查找 · 倒序",mixedrev:"访存 ＋ 计算 · 倒序"};
+  const variants={spread:"无 L2 · 保存区错开",spreadL2:"256 KiB L2 · 保存区错开",spreadBig:"1 MiB L2 · 保存区错开",spreadFlush:"无 L2 · 换出后失效地址翻译",spreadArgv:"无 L2 · 各进程启动参数不同",spreadLate:"无 L2 · 32 周期触发",spreadL2Early:"256 KiB L2 · 17 周期触发",spreadCost12:"无 L2 · 额外 12 周期",spreadShort:"无 L2 · 主存 25 ns",spreadSlow:"无 L2 · 主存 100 ns",spreadTLBoff:"无 L2 · 关闭 TLB 计时",cache:"无 L2 · 保存区均从页首开始",cacheL2:"256 KiB L2 · 均从页首开始",cacheFlush:"换出后失效翻译 · 均从页首开始",cacheSlow:"主存 100 ns · 均从页首开始",aligned:"页首对齐复测 · 对照错开组的 FIFO",lanes:"仅计算标量搬运周期",main:"固定开销 10 周期",L2:"固定开销 · 256 KiB L2",cost0:"固定开销 0 周期",cost22:"固定开销 22 周期",cost52:"固定开销 52 周期",age32:"固定开销 · 32 周期触发",age60:"固定开销 · 60 周期触发",noTLB:"固定开销 · 关闭 TLB 计时",flush:"固定开销 · 换出后失效翻译",smallTLB:"固定开销 · 16 项 DTLB",short:"固定开销 · 主存 25 ns",long:"固定开销 · 主存 100 ns"};
+  Object.assign(variants,{spreadL2NoTLB:"256 KiB L2 · 关闭 TLB 计时",spreadL2Flush:"256 KiB L2 · 换出后失效翻译",spreadL2Asid12:"256 KiB L2 · ASID 开销 12 周期"});
+  const name=r=>names[r.key.replace(/[0-9]+$/,"")]||r.key;
+  const order=r=>Object.values(names).indexOf(name(r));
+  const pct=v=>(v>0?"+":"")+Number(v).toFixed(2)+"%";
+  const tone=v=>Math.abs(v)<.1?"flat":v>0?"up":"down";
+  const num=n=>Number(n).toLocaleString("en-US",{maximumFractionDigits:0});
+  const us=n=>Number(n).toFixed(2);
+  const make=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e};
+  const td=(txt,cls)=>make("td",txt,cls);
+  function setOptions(element,options,value){
+    element.replaceChildren();
+    options.forEach(([k,label])=>{const o=make("option",label);o.value=k;element.append(o)});
+    element.value=options.some(o=>o[0]===value)?value:options[0][0];
+  }
+  let focusKey="large",visible=[];
+  function show(i){
+    const r=visible[i];
+    focusKey=r.key.replace(/[0-9]+$/,"");
+    [...$("ranks").children].forEach((tr,idx)=>{tr.className=idx===i?"selected":"";tr.querySelector("button").setAttribute("aria-pressed",String(idx===i))});
+    $("case").textContent=name(r)+" · "+r.n+" 进程";
+    $("caseid").textContent=r.key+" / "+r.variant;
+    $("speed").textContent=r.speedup.toFixed(3)+"×";
+    $("speed").className=tone(r.throughput_pct);
+    $("mean").textContent=pct(r.mean_time_saved_pct);
+    $("mean").className=tone(r.mean_time_saved_pct);
+    $("meanTimes").textContent=us(r.fifo_mean_us)+" → "+us(r.vmt_mean_us)+" µs";
+    $("earlier").textContent=r.earlier+" / "+r.n;
+    $("first").textContent="首个 "+us(r.first_fifo_us)+" → "+us(r.first_vmt_us)+" µs";
+    const max=Math.max(...r.a,...r.b);
+    $("scale").textContent="0 — "+us(max)+" µs";
+    $("jobs").replaceChildren();
+    r.jobs.forEach((key,j)=>{
+      const tr=make("tr"),a=r.a[j],b=r.b[j],cell=td(null,"plots"),track=make("div",null,"track");
+      for(const [cls,width] of [["base",a],["experiment",b]]){
+        const bar=make("b",null,cls);bar.style.width=100*width/max+"%";track.append(bar);
+      }
+      track.setAttribute("aria-hidden","true");cell.append(track);
+      const d=a-b;
+      tr.append(make("th",key,"job"),cell,td(us(a)),td(us(b)),td((d>0?"+":"")+d.toFixed(3),tone(d)));
+      $("jobs").append(tr);
+    });
+    const ms={fixed:"固定代价",lanes:"只计传输周期",cache:"共享 L1D 的 8 B 读写"};
+    const ts={off:"关闭 TLB 计时",flush:"换出者的翻译失效",tagged:"保留 ASID 标记的翻译"};
+    $("costs").textContent=ms[r.rms]+" · "+ts[r.tlb]+" · 每次固定 "+(Number(r.asid)+Number(r.extra))+" 周期（含地址切换 "+r.asid+" 周期）";
+    const lines=[
+      ["主动换出次数",0,r.switches],["L1D 总未命中",r.fifo_l1_miss,r.vmt_l1_miss],
+      ["L2 总未命中",r.fifo_l2_miss,r.vmt_l2_miss],["主存读取 B",r.fifo_mem_read,r.vmt_mem_read],["主存写入 B",r.fifo_mem_write,r.vmt_mem_write],["模拟页表遍历",r.fifo_walks,r.vmt_walks],
+      ["寄存器传输槽周期",0,r.rms_slot_cycles],["寄存器缓存请求",0,r.rms_packets],
+      ["交接核对的标量字",0,r.checks],["扩展掩码多读的字",0,r.additional],["其中值不同的字",0,r.legacy]
+    ];
+    $("metrics").replaceChildren();
+    for(const [label,a,b] of lines){if(b===""||b==null)continue;
+      const tr=make("tr");tr.append(make("th",label),td(num(a)),td(num(b)));$("metrics").append(tr)}
+  }
+  function refresh(){
+    const group=$("variant").value;
+    visible=rows.filter(r=>r.n===$("n").value&&r.variant===group).sort((a,b)=>order(a)-order(b));
+    const r=visible[0],max=Math.max(10,Math.ceil(Math.max(...visible.map(v=>Math.abs(v.throughput_pct)))/10)*10);
+    $("config").textContent=(Number(r.l2_KiB)?r.l2_KiB+" KiB L2":"无 L2")+" · "+r.mem_ns+" ns 主存 · "+r.trigger_cycles+" 周期触发";
+    $("ranks").replaceChildren();
+    visible.forEach((item,i)=>{
+      const tr=make("tr"),head=make("th"),btn=make("button",name(item)),bar=td(null,"barcol"),meter=make("div",null,"meter"),v=item.throughput_pct;
+      btn.type="button";btn.addEventListener("click",()=>show(i));head.append(btn);
+      meter.setAttribute("aria-hidden","true");
+      if(v!==0){const m=make("span",null,tone(v));m.style.left=(v<0?50+v*50/max:50)+"%";m.style.width=Math.abs(v)*50/max+"%";meter.append(m)}
+      bar.append(meter);
+      tr.append(head,td(us(item.fifo_us)),td(us(item.vmt_us)),bar,td(pct(v),"delta "+tone(v)),td(pct(item.time_saved_pct),"hidden-narrow"));
+      $("ranks").append(tr);
+    });
+    const idx=visible.findIndex(r=>r.key.replace(/[0-9]+$/,"")===focusKey);
+    show(idx<0?0:idx);
+  }
+  function processCount(){
+    const available=[...new Set(rows.filter(r=>r.n===$("n").value).map(r=>r.variant))];
+    const list=Object.keys(variants).filter(k=>available.includes(k)).concat(available.filter(k=>!variants[k]));
+    setOptions($("variant"),list.map(k=>[k,variants[k]||k]),$("variant").value||"spreadL2");
+    refresh();
+  }
+  const counts=[...new Set(rows.map(r=>r.n))].sort((a,b)=>a-b);
+  setOptions($("n"),counts.map(k=>[k,k+" 进程"]),"8");
+  $("n").addEventListener("change",processCount);
+  $("variant").addEventListener("change",refresh);
+  $("scope").textContent=rows.length+" 组配对结果 · 仅显示已实测的组合";
+  processCount();
+})();
+</script>
+</html>

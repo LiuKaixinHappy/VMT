@@ -1,0 +1,246 @@
+{
+  "workloads": {
+    "cpu": [
+      "bin/C0",
+      "bin/C1",
+      "bin/C2",
+      "bin/C3",
+      "bin/C4",
+      "bin/C5",
+      "bin/C6",
+      "bin/C7"
+    ],
+    "mem": [
+      "bin/M0",
+      "bin/M1",
+      "bin/M2",
+      "bin/M3",
+      "bin/M4",
+      "bin/M5",
+      "bin/M6",
+      "bin/M7"
+    ],
+    "sym": [
+      "bin/S0",
+      "bin/S1",
+      "bin/S2",
+      "bin/S3",
+      "bin/S4",
+      "bin/S5",
+      "bin/S6",
+      "bin/S7"
+    ],
+    "large": [
+      "bin/L0",
+      "bin/L1",
+      "bin/L2",
+      "bin/L3",
+      "bin/L4",
+      "bin/L5",
+      "bin/L6",
+      "bin/L7"
+    ],
+    "mix": [
+      "bin/M0",
+      "bin/C1",
+      "bin/M2",
+      "bin/C3",
+      "bin/M4",
+      "bin/C5",
+      "bin/M6",
+      "bin/C7"
+    ],
+    "lookup": [
+      "bin/M0",
+      "bin/S1",
+      "bin/M2",
+      "bin/S3",
+      "bin/M4",
+      "bin/S5",
+      "bin/M6",
+      "bin/S7"
+    ],
+    "bigmix": [
+      "bin/L0",
+      "bin/C1",
+      "bin/L2",
+      "bin/C3",
+      "bin/L4",
+      "bin/C5",
+      "bin/L6",
+      "bin/C7"
+    ],
+    "biglookup": [
+      "bin/L0",
+      "bin/S1",
+      "bin/L2",
+      "bin/S3",
+      "bin/L4",
+      "bin/S5",
+      "bin/L6",
+      "bin/S7"
+    ]
+  },
+  "checks": {
+    "bin/M0": {
+      "sha256": "df64c31c1a5dc8a0030fd4677b90fd0c49ed82b05fe1af58f4dbe59d5b2a1f8e",
+      "expected_insts": 61518,
+      "expected_stdout": "M0 56c07706\n"
+    },
+    "bin/M1": {
+      "sha256": "f5e00e53e08515c8971ac919d17a159e2ce503fa93630c8bd5cdd5093f2adb0b",
+      "expected_insts": 61518,
+      "expected_stdout": "M1 e226bdbd\n"
+    },
+    "bin/M2": {
+      "sha256": "4afd8d5d6d7ecbc27fed875f91453f4e6368317ac1448c004843aa5cd631649a",
+      "expected_insts": 61518,
+      "expected_stdout": "M2 0ebc2322\n"
+    },
+    "bin/M3": {
+      "sha256": "1c528e5a5a40adc68829d1b8fd45b18dd8a1af5b04f67350daf7a621e421ceda",
+      "expected_insts": 61518,
+      "expected_stdout": "M3 b1460819\n"
+    },
+    "bin/M4": {
+      "sha256": "0c8fcdc6a831eccfc25ec2045b82617e7dfaafcac9192274ea63a3c5fe742a34",
+      "expected_insts": 61518,
+      "expected_stdout": "M4 f667a4f5\n"
+    },
+    "bin/M5": {
+      "sha256": "c12f1a0ccc1736e27e6af04c4dc625109a49f3957c5c48cad6b1584ef9834c80",
+      "expected_insts": 61518,
+      "expected_stdout": "M5 0f73f8f6\n"
+    },
+    "bin/M6": {
+      "sha256": "883c20fd11f307cf5389399174749adfaf67da64aa7f55b3493236edf9f5d4d1",
+      "expected_insts": 61518,
+      "expected_stdout": "M6 84346108\n"
+    },
+    "bin/M7": {
+      "sha256": "46c8eed8af5c8c1ac737b0a05417189b8c2852da8027f5ef8cea6ad14353cb60",
+      "expected_insts": 61518,
+      "expected_stdout": "M7 6e8f605b\n"
+    },
+    "bin/C0": {
+      "sha256": "dde6160989e689866adae7d24e8e798220b293582050a83e8fad03b7504b0f9d",
+      "expected_insts": 49236,
+      "expected_stdout": "C0 e88ad21b\n"
+    },
+    "bin/C1": {
+      "sha256": "d831e23c51e25e21348b56a8a761e462a770c9ea87facb97ec44391d93eda338",
+      "expected_insts": 49236,
+      "expected_stdout": "C1 2152f8dc\n"
+    },
+    "bin/C2": {
+      "sha256": "33f6e9d31ed57d010d3c158091204f37ac36569ea8c87b4cab0d624c0203bd84",
+      "expected_insts": 49236,
+      "expected_stdout": "C2 07b95b68\n"
+    },
+    "bin/C3": {
+      "sha256": "c322a987e50be2d96431c943a85c952e0aa2924c58215a853cedfe13be0d7a0f",
+      "expected_insts": 49236,
+      "expected_stdout": "C3 3a224cc8\n"
+    },
+    "bin/C4": {
+      "sha256": "c518c1fa2be4095fbfd4960b3ccb61e60930aba56ea0e3f20d3b9ff9db39767a",
+      "expected_insts": 49236,
+      "expected_stdout": "C4 2110acf2\n"
+    },
+    "bin/C5": {
+      "sha256": "58e0625f5e753285e0e85b22f6d737ccf19db347824587b776c40b65166b6a67",
+      "expected_insts": 49236,
+      "expected_stdout": "C5 d1c30b51\n"
+    },
+    "bin/C6": {
+      "sha256": "2831e41694e23a2646401034f2598364f23cfb8c260afc6d260462c4e67cbb3b",
+      "expected_insts": 49236,
+      "expected_stdout": "C6 78ace52c\n"
+    },
+    "bin/C7": {
+      "sha256": "9b339d541036b17a5828387dcaee107da3ee58a9d61aa758c58aeddfcab0f8cd",
+      "expected_insts": 49236,
+      "expected_stdout": "C7 66688921\n"
+    },
+    "bin/L0": {
+      "sha256": "62161d7837ca4d5ac500d114b8ce207e55373c6c8c4561ae15ef1b2504256b2d",
+      "expected_insts": 245838,
+      "expected_stdout": "L0 8f0bd6a1\n"
+    },
+    "bin/L1": {
+      "sha256": "8b27cfada8f94b8f4a3f35486bd71fad2aaae6568f77d02ff4533b67630ac2d1",
+      "expected_insts": 245838,
+      "expected_stdout": "L1 f435c4a1\n"
+    },
+    "bin/L2": {
+      "sha256": "7b068cdd98edac30908cabd83e19d7b245fad474020594fdbd44f970834336f5",
+      "expected_insts": 245838,
+      "expected_stdout": "L2 7621278a\n"
+    },
+    "bin/L3": {
+      "sha256": "d63ac78397472c5d13662d18e63322ab02c73ddb882ee8eebc39c20470ba41b0",
+      "expected_insts": 245838,
+      "expected_stdout": "L3 793a8b0a\n"
+    },
+    "bin/L4": {
+      "sha256": "098474ba6d97586bcd456bf6eb221e540550c9f78d2ff40fd2e8af707cb65395",
+      "expected_insts": 245838,
+      "expected_stdout": "L4 586b77f9\n"
+    },
+    "bin/L5": {
+      "sha256": "4747338e910f691d99b443d9c14be2d220ea8ad941e6b426d576afde4ce1500a",
+      "expected_insts": 245838,
+      "expected_stdout": "L5 844256cc\n"
+    },
+    "bin/L6": {
+      "sha256": "81d8abef8bbb511b06ea09eb7fb7b661b573f6acadd1620ccd2d0f38943aa41b",
+      "expected_insts": 245838,
+      "expected_stdout": "L6 d914c530\n"
+    },
+    "bin/L7": {
+      "sha256": "604a3e0430ef2b9a1172aa6c79b92cb5c0b85c2541685c660b6d5d9015215919",
+      "expected_insts": 245838,
+      "expected_stdout": "L7 e4f919b0\n"
+    },
+    "bin/S0": {
+      "sha256": "139abc5039b46e40b5a3d7c831c1230faea2980c0ee5c558430c88fced0304ee",
+      "expected_insts": 49779,
+      "expected_stdout": "S0 80646265\n"
+    },
+    "bin/S1": {
+      "sha256": "e232890f7d71a5fa10063399baae38740e609d58a9bb925dd769dc8c70b30c4d",
+      "expected_insts": 49779,
+      "expected_stdout": "S1 7b058527\n"
+    },
+    "bin/S2": {
+      "sha256": "95c3b35ba294e9cb0e47b14df5508b19552558f2a8e69011f1556ba5b9606d3c",
+      "expected_insts": 49761,
+      "expected_stdout": "S2 66eada90\n"
+    },
+    "bin/S3": {
+      "sha256": "347c4414f2b3cb5cb2092d4a3c697d56b5cd78ec7d4634c3a9d9724eeb7e98d9",
+      "expected_insts": 49767,
+      "expected_stdout": "S3 c8295249\n"
+    },
+    "bin/S4": {
+      "sha256": "89094a5f7a4c397fd419fd5183e26b9f5d22c670980c3d57365fd9c4049f657a",
+      "expected_insts": 49725,
+      "expected_stdout": "S4 d823b9be\n"
+    },
+    "bin/S5": {
+      "sha256": "dffb408dc4ec71757a052bcf5987eab452e016108e56a52f55e3bc4874766392",
+      "expected_insts": 49773,
+      "expected_stdout": "S5 7cdc08bd\n"
+    },
+    "bin/S6": {
+      "sha256": "6d4da6303b7c7a47907c822b4d7d4d63449df21e9cb0a57887663fc47425e79a",
+      "expected_insts": 49803,
+      "expected_stdout": "S6 133f3e83\n"
+    },
+    "bin/S7": {
+      "sha256": "30acf04bad00ea7c15af09891351ea3f97fb49d6e52b93deec24c50bbadcfb4c",
+      "expected_insts": 49761,
+      "expected_stdout": "S7 62485de8\n"
+    }
+  }
+}

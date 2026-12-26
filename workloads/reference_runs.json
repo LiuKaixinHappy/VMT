@@ -1,0 +1,290 @@
+{
+  "M0": {
+    "insts": 61518,
+    "ops": 61526,
+    "ticks": 242203000,
+    "cycles": 484407,
+    "dcache_misses": 6066,
+    "expected": "M0 56c07706",
+    "sha256": "df64c31c1a5dc8a0030fd4677b90fd0c49ed82b05fe1af58f4dbe59d5b2a1f8e"
+  },
+  "M1": {
+    "insts": 61518,
+    "ops": 61526,
+    "ticks": 242314500,
+    "cycles": 484630,
+    "dcache_misses": 6068,
+    "expected": "M1 e226bdbd",
+    "sha256": "f5e00e53e08515c8971ac919d17a159e2ce503fa93630c8bd5cdd5093f2adb0b"
+  },
+  "M2": {
+    "insts": 61518,
+    "ops": 61526,
+    "ticks": 242370000,
+    "cycles": 484741,
+    "dcache_misses": 6069,
+    "expected": "M2 0ebc2322",
+    "sha256": "4afd8d5d6d7ecbc27fed875f91453f4e6368317ac1448c004843aa5cd631649a"
+  },
+  "M3": {
+    "insts": 61518,
+    "ops": 61526,
+    "ticks": 242874000,
+    "cycles": 485749,
+    "dcache_misses": 6078,
+    "expected": "M3 b1460819",
+    "sha256": "1c528e5a5a40adc68829d1b8fd45b18dd8a1af5b04f67350daf7a621e421ceda"
+  },
+  "M4": {
+    "insts": 61518,
+    "ops": 61526,
+    "ticks": 242927500,
+    "cycles": 485856,
+    "dcache_misses": 6079,
+    "expected": "M4 f667a4f5",
+    "sha256": "0c8fcdc6a831eccfc25ec2045b82617e7dfaafcac9192274ea63a3c5fe742a34"
+  },
+  "M5": {
+    "insts": 61518,
+    "ops": 61526,
+    "ticks": 242986000,
+    "cycles": 485973,
+    "dcache_misses": 6080,
+    "expected": "M5 0f73f8f6",
+    "sha256": "c12f1a0ccc1736e27e6af04c4dc625109a49f3957c5c48cad6b1584ef9834c80"
+  },
+  "M6": {
+    "insts": 61518,
+    "ops": 61526,
+    "ticks": 243262500,
+    "cycles": 486526,
+    "dcache_misses": 6085,
+    "expected": "M6 84346108",
+    "sha256": "883c20fd11f307cf5389399174749adfaf67da64aa7f55b3493236edf9f5d4d1"
+  },
+  "M7": {
+    "insts": 61518,
+    "ops": 61526,
+    "ticks": 242315500,
+    "cycles": 484632,
+    "dcache_misses": 6068,
+    "expected": "M7 6e8f605b",
+    "sha256": "46c8eed8af5c8c1ac737b0a05417189b8c2852da8027f5ef8cea6ad14353cb60"
+  },
+  "C0": {
+    "insts": 49236,
+    "ops": 49244,
+    "ticks": 8567500,
+    "cycles": 17136,
+    "dcache_misses": 18,
+    "expected": "C0 e88ad21b",
+    "sha256": "dde6160989e689866adae7d24e8e798220b293582050a83e8fad03b7504b0f9d"
+  },
+  "C1": {
+    "insts": 49236,
+    "ops": 49244,
+    "ticks": 8567500,
+    "cycles": 17136,
+    "dcache_misses": 17,
+    "expected": "C1 2152f8dc",
+    "sha256": "d831e23c51e25e21348b56a8a761e462a770c9ea87facb97ec44391d93eda338"
+  },
+  "C2": {
+    "insts": 49236,
+    "ops": 49244,
+    "ticks": 8567500,
+    "cycles": 17136,
+    "dcache_misses": 18,
+    "expected": "C2 07b95b68",
+    "sha256": "33f6e9d31ed57d010d3c158091204f37ac36569ea8c87b4cab0d624c0203bd84"
+  },
+  "C3": {
+    "insts": 49236,
+    "ops": 49244,
+    "ticks": 8567500,
+    "cycles": 17136,
+    "dcache_misses": 17,
+    "expected": "C3 3a224cc8",
+    "sha256": "c322a987e50be2d96431c943a85c952e0aa2924c58215a853cedfe13be0d7a0f"
+  },
+  "C4": {
+    "insts": 49236,
+    "ops": 49244,
+    "ticks": 8567500,
+    "cycles": 17136,
+    "dcache_misses": 17,
+    "expected": "C4 2110acf2",
+    "sha256": "c518c1fa2be4095fbfd4960b3ccb61e60930aba56ea0e3f20d3b9ff9db39767a"
+  },
+  "C5": {
+    "insts": 49236,
+    "ops": 49244,
+    "ticks": 8567500,
+    "cycles": 17136,
+    "dcache_misses": 18,
+    "expected": "C5 d1c30b51",
+    "sha256": "58e0625f5e753285e0e85b22f6d737ccf19db347824587b776c40b65166b6a67"
+  },
+  "C6": {
+    "insts": 49236,
+    "ops": 49244,
+    "ticks": 8567500,
+    "cycles": 17136,
+    "dcache_misses": 17,
+    "expected": "C6 78ace52c",
+    "sha256": "2831e41694e23a2646401034f2598364f23cfb8c260afc6d260462c4e67cbb3b"
+  },
+  "C7": {
+    "insts": 49236,
+    "ops": 49244,
+    "ticks": 8567500,
+    "cycles": 17136,
+    "dcache_misses": 18,
+    "expected": "C7 66688921",
+    "sha256": "9b339d541036b17a5828387dcaee107da3ee58a9d61aa758c58aeddfcab0f8cd"
+  },
+  "L0": {
+    "insts": 245838,
+    "ops": 245846,
+    "ticks": 990078000,
+    "cycles": 1980157,
+    "dcache_misses": 24580,
+    "expected": "L0 8f0bd6a1",
+    "sha256": "62161d7837ca4d5ac500d114b8ce207e55373c6c8c4561ae15ef1b2504256b2d"
+  },
+  "L1": {
+    "insts": 245838,
+    "ops": 245846,
+    "ticks": 990077500,
+    "cycles": 1980156,
+    "dcache_misses": 24580,
+    "expected": "L1 f435c4a1",
+    "sha256": "8b27cfada8f94b8f4a3f35486bd71fad2aaae6568f77d02ff4533b67630ac2d1"
+  },
+  "L2": {
+    "insts": 245838,
+    "ops": 245846,
+    "ticks": 989630000,
+    "cycles": 1979261,
+    "dcache_misses": 24572,
+    "expected": "L2 7621278a",
+    "sha256": "7b068cdd98edac30908cabd83e19d7b245fad474020594fdbd44f970834336f5"
+  },
+  "L3": {
+    "insts": 245838,
+    "ops": 245846,
+    "ticks": 989574500,
+    "cycles": 1979150,
+    "dcache_misses": 24571,
+    "expected": "L3 793a8b0a",
+    "sha256": "d63ac78397472c5d13662d18e63322ab02c73ddb882ee8eebc39c20470ba41b0"
+  },
+  "L4": {
+    "insts": 245838,
+    "ops": 245846,
+    "ticks": 989574000,
+    "cycles": 1979149,
+    "dcache_misses": 24571,
+    "expected": "L4 586b77f9",
+    "sha256": "098474ba6d97586bcd456bf6eb221e540550c9f78d2ff40fd2e8af707cb65395"
+  },
+  "L5": {
+    "insts": 245838,
+    "ops": 245846,
+    "ticks": 990022500,
+    "cycles": 1980046,
+    "dcache_misses": 24579,
+    "expected": "L5 844256cc",
+    "sha256": "4747338e910f691d99b443d9c14be2d220ea8ad941e6b426d576afde4ce1500a"
+  },
+  "L6": {
+    "insts": 245838,
+    "ops": 245846,
+    "ticks": 989854000,
+    "cycles": 1979709,
+    "dcache_misses": 24576,
+    "expected": "L6 d914c530",
+    "sha256": "81d8abef8bbb511b06ea09eb7fb7b661b573f6acadd1620ccd2d0f38943aa41b"
+  },
+  "L7": {
+    "insts": 245838,
+    "ops": 245846,
+    "ticks": 990022000,
+    "cycles": 1980045,
+    "dcache_misses": 24579,
+    "expected": "L7 e4f919b0",
+    "sha256": "604a3e0430ef2b9a1172aa6c79b92cb5c0b85c2541685c660b6d5d9015215919"
+  },
+  "S0": {
+    "insts": 49779,
+    "ops": 49787,
+    "ticks": 34712500,
+    "cycles": 69426,
+    "dcache_misses": 3337,
+    "expected": "S0 80646265",
+    "sha256": "139abc5039b46e40b5a3d7c831c1230faea2980c0ee5c558430c88fced0304ee"
+  },
+  "S1": {
+    "insts": 49779,
+    "ops": 49787,
+    "ticks": 34939500,
+    "cycles": 69880,
+    "dcache_misses": 3334,
+    "expected": "S1 7b058527",
+    "sha256": "e232890f7d71a5fa10063399baae38740e609d58a9bb925dd769dc8c70b30c4d"
+  },
+  "S2": {
+    "insts": 49761,
+    "ops": 49769,
+    "ticks": 35247000,
+    "cycles": 70495,
+    "dcache_misses": 3346,
+    "expected": "S2 66eada90",
+    "sha256": "95c3b35ba294e9cb0e47b14df5508b19552558f2a8e69011f1556ba5b9606d3c"
+  },
+  "S3": {
+    "insts": 49767,
+    "ops": 49775,
+    "ticks": 34660500,
+    "cycles": 69322,
+    "dcache_misses": 3325,
+    "expected": "S3 c8295249",
+    "sha256": "347c4414f2b3cb5cb2092d4a3c697d56b5cd78ec7d4634c3a9d9724eeb7e98d9"
+  },
+  "S4": {
+    "insts": 49725,
+    "ops": 49733,
+    "ticks": 34931500,
+    "cycles": 69864,
+    "dcache_misses": 3327,
+    "expected": "S4 d823b9be",
+    "sha256": "89094a5f7a4c397fd419fd5183e26b9f5d22c670980c3d57365fd9c4049f657a"
+  },
+  "S5": {
+    "insts": 49773,
+    "ops": 49781,
+    "ticks": 34586500,
+    "cycles": 69174,
+    "dcache_misses": 3329,
+    "expected": "S5 7cdc08bd",
+    "sha256": "dffb408dc4ec71757a052bcf5987eab452e016108e56a52f55e3bc4874766392"
+  },
+  "S6": {
+    "insts": 49803,
+    "ops": 49811,
+    "ticks": 34781000,
+    "cycles": 69563,
+    "dcache_misses": 3323,
+    "expected": "S6 133f3e83",
+    "sha256": "6d4da6303b7c7a47907c822b4d7d4d63449df21e9cb0a57887663fc47425e79a"
+  },
+  "S7": {
+    "insts": 49761,
+    "ops": 49769,
+    "ticks": 34598000,
+    "cycles": 69197,
+    "dcache_misses": 3358,
+    "expected": "S7 62485de8",
+    "sha256": "30acf04bad00ea7c15af09891351ea3f97fb49d6e52b93deec24c50bbadcfb4c"
+  }
+}

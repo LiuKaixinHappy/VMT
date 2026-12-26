@@ -1,0 +1,74 @@
+{
+  "jobs": {
+    "S0": {
+      "elf": "workloads/bin/S0",
+      "pid": 101,
+      "expected": "S0 80646265",
+      "sha256": "139abc5039b46e40b5a3d7c831c1230faea2980c0ee5c558430c88fced0304ee"
+    },
+    "S1": {
+      "elf": "workloads/bin/S1",
+      "pid": 102,
+      "expected": "S1 7b058527",
+      "sha256": "e232890f7d71a5fa10063399baae38740e609d58a9bb925dd769dc8c70b30c4d"
+    },
+    "S2": {
+      "elf": "workloads/bin/S2",
+      "pid": 103,
+      "expected": "S2 66eada90",
+      "sha256": "95c3b35ba294e9cb0e47b14df5508b19552558f2a8e69011f1556ba5b9606d3c"
+    },
+    "S3": {
+      "elf": "workloads/bin/S3",
+      "pid": 104,
+      "expected": "S3 c8295249",
+      "sha256": "347c4414f2b3cb5cb2092d4a3c697d56b5cd78ec7d4634c3a9d9724eeb7e98d9"
+    },
+    "S4": {
+      "elf": "workloads/bin/S4",
+      "pid": 105,
+      "expected": "S4 d823b9be",
+      "sha256": "89094a5f7a4c397fd419fd5183e26b9f5d22c670980c3d57365fd9c4049f657a"
+    },
+    "S5": {
+      "elf": "workloads/bin/S5",
+      "pid": 106,
+      "expected": "S5 7cdc08bd",
+      "sha256": "dffb408dc4ec71757a052bcf5987eab452e016108e56a52f55e3bc4874766392"
+    },
+    "S6": {
+      "elf": "workloads/bin/S6",
+      "pid": 107,
+      "expected": "S6 133f3e83",
+      "sha256": "6d4da6303b7c7a47907c822b4d7d4d63449df21e9cb0a57887663fc47425e79a"
+    },
+    "S7": {
+      "elf": "workloads/bin/S7",
+      "pid": 108,
+      "expected": "S7 62485de8",
+      "sha256": "30acf04bad00ea7c15af09891351ea3f97fb49d6e52b93deec24c50bbadcfb4c"
+    }
+  },
+  "cases": {
+    "sym2": [
+      "S0",
+      "S1"
+    ],
+    "sym4": [
+      "S0",
+      "S1",
+      "S2",
+      "S3"
+    ],
+    "sym8": [
+      "S0",
+      "S1",
+      "S2",
+      "S3",
+      "S4",
+      "S5",
+      "S6",
+      "S7"
+    ]
+  }
+}

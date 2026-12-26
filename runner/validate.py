@@ -1,0 +1,128 @@
+"""Validate a successful simulation before using its cycle counter."""
+from __future__ import annotations
+import json
+from pathlib import Path
+import re
+
+from workloads import require, digest
+
+EXIT = re.compile(r"^(\d+): system\.cpu: T(\d+) : syscall Calling (?:exit|exit_group|exitGroup)\((-?\d+)\)", re.M)
+END = re.compile(r"^END (\d+) exiting with last active thread context 0$", re.M)
+
+
+def audit(out: Path, batch: list, mode: str):
+    cfg = json.loads((out / "config.json").read_text())["system"]
+    c = cfg["cpu"]
+    n = len(batch)
+    scheduled = mode in ("fifo", "vmt")
+    require(c["type"] == "BaseO3CPU" and c["numThreads"] == n and len(c["isa"]) == n
+            and all(x["type"] == "ArmISA" for x in c["isa"]), "not the requested ArmO3CPU")
+    require(c["vmtSlots"] == (2 if scheduled else 0), "slot count")
+    require(c["numROBEntries"] == 192 and c["LQEntries"] == c["SQEntries"] == 32
+            and c["instQueues"][0]["numEntries"] == 64, "O3 capacity")
+    require(all(c[k+"Width"] == 8 for k in ("fetch","decode","rename","dispatch","issue","commit"))
+            and c["smtNumFetchingThreads"] == 1 and c["smtFetchPolicy"] == c["smtCommitPolicy"] == "RoundRobin"
+            and c["smtLSQPolicy"] == c["smtROBPolicy"] == c["instQueues"][0]["smtIQPolicy"] == "Partitioned",
+            "O3 scheduling")
+    require(cfg["clk_domain"]["clock"] == [500] and cfg["cache_line_size"] == 64 and
+            all(cfg[k]["size"] == size and cfg[k]["assoc"] == 8
+                for k, size in [("icache",32768),("dcache",32768),("l2",262144)])
+            and cfg["mem"]["latency"] == 50000, "memory timing")
+    require(c["mmu"]["seAsidTiming"] and not c["mmu"]["seFlushOnSwap"]
+            and c["mmu"]["seDTlbSize"] == 64 and c["mmu"]["seWalkCycles"] == 40,
+            "translation timing")
+    if scheduled:
+        require(c["vmtMissCycles"] == (32 if mode == "vmt" else 0)
+                and c["vmtAsidCycles"] == 2 and c["vmtSwitchCycles"] == 0
+                and c["vmtRmsTiming"] and c["vmtRmsLanes"] == 2, "swap cost/trigger")
+    stats = {}
+    for line in (out / "stats.txt").read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and (fields[0].startswith("system.") or fields[0].startswith("sim")):
+            require(fields[0] not in stats, f"unexpected second statistics block: {fields[0]}")
+            stats[fields[0]] = fields[1]
+
+    def stat(k):
+        require(k in stats, f"missing counter {k}")
+        return int(stats[k])
+
+    def v(k):
+        return stat("system.cpu.vmt."+k)
+
+    def rms(k):
+        return stat("system.cpu.vmtRms."+k)
+
+    log = (out / "gem5.log").read_text(errors="replace")
+    ticks, cycles = stat("simTicks"), stat("system.cpu.numCycles")
+    require(cycles > 0 and stat("simFreq") == 10**12 and ticks > 0, "empty run or invalid clock")
+    require(END.findall(log) == [str(ticks)], "abnormal simulation end or tick budget reached")
+    exits = EXIT.findall(log)
+    require(len(exits) == n and {int(i) for _, i, _ in exits} == set(range(n)),
+            "expected one exit or exit_group per independent process")
+    require(all(int(code) == 0 for _, _, code in exits), f"nonzero process status: {exits}")
+    times = {int(i): int(t) for t, i, _ in exits}
+    require(max(times.values()) == ticks, "batch end does not match last exit")
+    tasks = []
+    for i, proc in enumerate(batch):
+        observed = c["workload"][i]
+        require(observed["pid"] == 101+i and observed["executable"] == proc["elf"]
+                and observed["cmd"] == [proc["elf"], *proc["args"]], f"PID/argv mismatch T{i}")
+        output = out / f"p{i}.txt"
+        if "expected_stdout" in proc:
+            require(output.read_bytes() == proc["expected_stdout"].encode(), f"wrong stdout T{i}")
+        insts = stat(f"system.cpu.commitStats{i}.numInsts")
+        require(insts > 0 and proc.get("expected_insts",insts) == insts, f"wrong instruction count T{i}")
+        swaps = v(f"swapsByThread::{i}") if scheduled else 0
+        if scheduled:
+            require(swaps == v(f"wakeByThread::{i}"), f"unmatched wakeup T{i}")
+        tasks.append(dict(index=i, pid=101+i, program=proc["label"], elf_sha256=proc["sha256"],
+                          stdout_sha256=digest(output), stderr_sha256=digest(out / f"p{i}.stderr"),
+                          insts=insts, exit_tick=times[i], swaps=swaps,
+                          running_slot_cycles=v(f"activeByThread::{i}") if scheduled else None))
+
+    switches = 0
+    refills = None
+    free_regs = None
+    if scheduled:
+        switches, refills = v("switches"), v("exitRefills")
+        require(mode != "fifo" or switches == 0, "FIFO performed an active swap")
+        require(refills == n - 2 and switches == v("wakeups") == v("switchIns")
+                == sum(p["swaps"] for p in tasks), "switch or refill accounting")
+        require(0 < v("maxRunning") <= 2 and 0 < v("maxResident") <= 2, "two-slot limit")
+        for key, bound in [("maxROB",192),("maxIQ",64),("maxLQ",32),("maxSQ",32)]:
+            require(v(key) <= bound, f"exceeded {key}")
+        require(v("runningSlotCycles") == sum(p["running_slot_cycles"] for p in tasks),
+                "per-process activity mismatch")
+        slot_cycles = sum(v(k+"SlotCycles") for k in ("running","switch","drain","empty")) + rms("slotCycles")
+        require(slot_cycles == 2 * cycles and v("switchSlotCycles") == 2 * switches, "slot cycle accounting")
+        require(rms("packets") == rms("responses") and rms("checked") == rms("restores")
+                and rms("packets") == rms("saves") + rms("restores")
+                and rms("untrackedDests") == 0 and rms("slotCycles") >= rms("nominalCycles")
+                and rms("handoffChecks") == switches and rms("handoffWords") == 48 * switches,
+                "RMS response/handoff accounting")
+        matches = set(re.findall(r"VMT_REG_FREE (.+)",log))
+        require(len(matches) == 1, "register budget diagnostic")
+        free_regs = matches.pop()
+        frames = re.findall(r"VMT_RMS tid=(\d+) pa=(0x[\da-f]+) scalarWords=48 page=(0x[\da-f]+) "
+                            r"strideLines=7 lineBytes=64 offset=(\d+)",log)
+        require(len(frames) == n and len({p for _,_,p,_ in frames}) == n and
+                all(int(off) == 7*64*int(i) and int(pa,16) == int(page,16) + int(off)
+                    for i,pa,page,off in frames), "private RMS layout")
+    # LAB_MAP is only logged for programs that actually write to the synthetic arena.
+    mappings = set(re.findall(r"LAB_MAP tid=(\d+) pid=(\d+) va=0x40000000 pa=(0x[\da-f]+)",log))
+    if mappings:
+        require(all(int(pid) == 101+int(tid) for tid,pid,_ in mappings) and
+                len({pa for _,_,pa in mappings}) == len(mappings), "private page mismatch")
+    return dict(mode=mode, n=n, cycles=cycles, ticks=ticks, insts=sum(p["insts"] for p in tasks),
+                switches=switches, exit_refills=refills, free_regs=free_regs,
+                l2_misses=stat("system.l2.overallMisses::total"), processes=tasks)
+
+
+def matched(a, b):
+    require(a["mode"] == "fifo" and b["mode"] == "vmt" and a["n"] == b["n"]
+            and len(a["processes"]) == len(b["processes"]) == a["n"]
+            and a["free_regs"] == b["free_regs"], "incompatible FIFO/VMT runs")
+    for left, right in zip(a["processes"],b["processes"]):
+        for k in ("pid","program","elf_sha256","stdout_sha256","stderr_sha256","insts"):
+            require(left[k] == right[k],
+                    f"T{left['index']} differs in {k} across FIFO/VMT. Check for nondeterminism.")

@@ -1,0 +1,1671 @@
+--- a/src/cpu/o3/BaseO3CPU.py
++++ b/src/cpu/o3/BaseO3CPU.py
+@@ -71,6 +71,15 @@
+         return True
+ 
+     activity = Param.Unsigned(0, "Initial count")
++
++    # SE-only: numThreads holds the logical process count, while vmtSlots
++    # bounds live pipelines. Zero preserves the native O3 path.
++    vmtSlots = Param.Unsigned(0, "Physical slots, zero disables VMT")
++    vmtMissCycles = Param.Unsigned(17, "Outstanding load age (0: exit only)")
++    vmtSwitchCycles = Param.Unsigned(8, "State-transfer cycles after drain")
++    vmtAsidCycles = Param.Unsigned(2, "Address-space switch cost per swap")
++    vmtRmsLanes = Param.Unsigned(0, "Transfer words per slot-cycle (0: count only)")
++    vmtRmsTiming = Param.Bool(False, "Use real cacheable RMS packets")
+ 
+     cacheStorePorts = Param.Unsigned(
+         200, "Cache Ports. Constrains stores only."
+--- a/src/cpu/o3/IQUnit.py
++++ b/src/cpu/o3/IQUnit.py
+@@ -56,5 +56,6 @@
+         Parent.numThreads, "number of HW thread contexts"
+     )
+ 
++    vmtSlots = Param.Unsigned(Parent.vmtSlots, "Physical slots for IQ partitioning")
+     smtIQPolicy = Param.SMTQueuePolicy("Partitioned", "SMT IQ Sharing Policy")
+     smtIQThreshold = Param.Int(100, "SMT IQ Threshold Sharing Parameter")
+--- a/src/cpu/o3/SConscript
++++ b/src/cpu/o3/SConscript
+@@ -53,6 +53,8 @@
+     Source('bac.cc')
+     Source('commit.cc')
+     Source('cpu.cc')
++    Source('vmt.cc')
++    Source('vmt_rms.cc')
+     Source('decode.cc')
+     Source('dyn_inst.cc')
+     Source('fetch.cc')
+--- a/src/cpu/o3/commit.cc
++++ b/src/cpu/o3/commit.cc
+@@ -844,6 +844,22 @@
+             set(toIEW->commitInfo[tid].pc, fromIEW->pc[tid]);
+         }
+ 
++        // A waiting, non-speculative head load is an exact recovery point.
++        // A real squash discards its uncommitted results and all younger
++        // work. Re-fetch at the same PC after the original response.
++        if (cpu->vmt.enabled() && !drainPending &&
++            (commitStatus[tid] == Running || commitStatus[tid] == Idle) &&
++            !thread[tid]->trapPending && !cpu->isThreadExiting(tid) &&
++            !executingHtmTransaction(tid) && !rob->isEmpty(tid)) {
++            const DynInstPtr &head = rob->readHeadInst(tid);
++            if (cpu->vmt.startSwap(head)) {
++                set(pc[tid], head->pcState());
++                squashAll(tid);
++                commitStatus[tid] = ROBSquashing;
++                cpu->activityThisCycle();
++            }
++        }
++
+         if (commitStatus[tid] == ROBSquashing) {
+             num_squashing_threads++;
+         }
+@@ -978,12 +994,16 @@
+                   head_inst->seqNum,
+                   enums::OpClassStrings[head_inst->opClass()]);
+         } else {
++            panic_if(!cpu->vmt.canRun(tid),
++                     "VMT non-squashed commit outside a running slot");
+             set(pc[tid], head_inst->pcState());
+ 
+             // Try to commit the head instruction.
+             bool commit_success = commitHead(head_inst, num_committed);
+ 
+             if (commit_success) {
++                if (cpu->vmt.enabled())
++                    cpu->vmt.committed(head_inst);
+                 ++num_committed;
+                 cpu->commitStats[tid]
+                     ->committedInstType[head_inst->opClass()]++;
+--- a/src/cpu/o3/cpu.cc
++++ b/src/cpu/o3/cpu.cc
+@@ -113,7 +113,8 @@
+       globalFTSeqNum(1),
+       system(params.system),
+       lastRunningCycle(curCycle()),
+-      cpuStats(this)
++      cpuStats(this),
++      vmt(this, params)
+ {
+     fatal_if(FullSystem && params.numThreads > 1,
+             "SMT is not supported in O3 in full system mode currently.");
+@@ -259,6 +260,18 @@
+         }
+     }
+ 
++    if (vmt.enabled()) {
++        inform("VMT_REG_FREE int=%u float=%u vec=%u vecElem=%u "
++               "pred=%u mat=%u cc=%u",
++               freeList.numFreeRegs(IntRegClass),
++               freeList.numFreeRegs(FloatRegClass),
++               freeList.numFreeRegs(VecRegClass),
++               freeList.numFreeRegs(VecElemClass),
++               freeList.numFreeRegs(VecPredRegClass),
++               freeList.numFreeRegs(MatRegClass),
++               freeList.numFreeRegs(CCRegClass));
++    }
++
+     rename.setRenameMap(renameMap);
+     commit.setRenameMap(commitRenameMap);
+     rename.setFreeList(&freeList);
+@@ -376,6 +389,9 @@
+ 
+ //    activity = false;
+ 
++    if (vmt.enabled())
++        vmt.tick();
++
+     //Tick each of the stages
+     bac.tick();
+ 
+@@ -386,6 +402,8 @@
+     rename.tick();
+ 
+     iew.tick();
++    if (vmt.enabled())
++        vmt.issueRms();
+ 
+     commit.tick();
+ 
+@@ -585,6 +603,8 @@
+     DPRINTF(O3CPU,"[tid:%i] Halt Context called. Deallocating\n", tid);
+     assert(!switchedOut());
+ 
++    if (vmt.enabled())
++        vmt.retire(tid);
+     deactivateThread(tid);
+     removeThread(tid);
+ 
+@@ -1412,11 +1432,11 @@
+     assert(exitingThreads.count(tid) == 0);
+ 
+     // add the thread to exitingThreads list to mark that this thread is
+-    // trying to exit. The boolean value in the pair denotes if a thread is
+-    // ready to exit. The thread is not ready to exit until the corresponding
++    // trying to exit. A zero tick denotes a pending trap.
++    // The thread is not ready to exit until the corresponding
+     // exit trap event is processed in the future. Until then, it'll be still
+     // an active thread that is trying to exit.
+-    exitingThreads.emplace(std::make_pair(tid, false));
++    exitingThreads.emplace(tid, 0);
+ }
+ 
+ bool
+@@ -1430,9 +1450,9 @@
+ {
+     assert(exitingThreads.count(tid) == 1);
+ 
+-    // exit trap event has been processed. Now, the thread is ready to exit
+-    // and be removed from the CPU.
+-    exitingThreads[tid] = true;
++    // A shared exit event may already be scheduled for this very cycle
++    // by a different thread. Never reuse that thread's earlier deadline.
++    exitingThreads[tid] = nextCycle();
+ 
+     // we schedule a threadExitEvent in the next cycle to properly clean
+     // up the thread's states in the pipeline. threadExitEvent has lower
+@@ -1455,15 +1475,26 @@
+     auto it = exitingThreads.begin();
+     while (it != exitingThreads.end()) {
+         ThreadID thread_id = it->first;
+-        bool readyToExit = it->second;
+-
+-        if (readyToExit) {
++        const Tick readyAt = it->second;
++        if (!readyAt) {
++            ++it;
++            continue;
++        }
++        // Keep this thread attached through squash propagation and
++        // retirement of its own ROB / IQ / LSQ / front-end entries.
++        if (curTick() >= readyAt && commit.rob->isEmpty(thread_id) &&
++            iew.instQueue.getCount(thread_id) == 0 &&
++            iew.ldstQueue.getCount(thread_id) == 0 &&
++            ftq.isEmpty(thread_id)) {
+             DPRINTF(O3CPU, "Exiting thread %d\n", thread_id);
+             haltContext(thread_id);
+             tcBase(thread_id)->setStatus(gem5::ThreadContext::Halted);
+             it = exitingThreads.erase(it);
+         } else {
+-            it++;
++            activityThisCycle();
++            if (!threadExitEvent.scheduled())
++                schedule(threadExitEvent, nextCycle());
++            ++it;
+         }
+     }
+ }
+--- a/src/cpu/o3/cpu.hh
++++ b/src/cpu/o3/cpu.hh
+@@ -68,6 +68,7 @@
+ #include "cpu/o3/rob.hh"
+ #include "cpu/o3/scoreboard.hh"
+ #include "cpu/o3/thread_state.hh"
++#include "cpu/o3/vmt.hh"
+ #include "cpu/simple_thread.hh"
+ #include "cpu/timebuf.hh"
+ #include "params/BaseO3CPU.hh"
+@@ -99,6 +100,7 @@
+     typedef std::list<DynInstPtr>::iterator ListIt;
+ 
+     friend class ThreadContext;
++    friend class VMT;
+ 
+   public:
+     enum Status
+@@ -450,12 +452,8 @@
+     /** Active Threads List */
+     std::list<ThreadID> activeThreads;
+ 
+-    /**
+-     *  This is a list of threads that are trying to exit. Each thread id
+-     *  is mapped to a boolean value denoting whether the thread is ready
+-     *  to exit.
+-     */
+-    std::unordered_map<ThreadID, bool> exitingThreads;
++    /** Per-thread earliest legal cleanup tick. Zero until trap squash. */
++    std::unordered_map<ThreadID, Tick> exitingThreads;
+ 
+     /** Integer Register Scoreboard */
+     Scoreboard scoreboard;
+@@ -614,6 +612,8 @@
+         statistics::Scalar quiesceCycles;
+     } cpuStats;
+ 
++    VMT vmt;
++
+   public:
+     // hardware transactional memory
+     void htmSendAbortSignal(ThreadID tid, uint64_t htm_uid,
+--- a/src/cpu/o3/fetch.cc
++++ b/src/cpu/o3/fetch.cc
+@@ -863,7 +863,7 @@
+ 
+     // Issue the next I-cache request if possible.
+     for (ThreadID i = 0; i < numThreads; ++i) {
+-        if (issuePipelinedIfetch[i]) {
++        if (issuePipelinedIfetch[i] && cpu->vmt.canRun(i)) {
+             pipelineIcacheAccesses(i);
+         }
+     }
+@@ -874,7 +874,7 @@
+     unsigned available_insts = 0;
+ 
+     for (auto tid : *activeThreads) {
+-        if (!stalls[tid].decode) {
++        if (cpu->vmt.canRun(tid) && !stalls[tid].decode) {
+             available_insts += fetchQueue[tid].size();
+         }
+     }
+@@ -886,7 +886,8 @@
+ 
+     while (available_insts != 0 && insts_to_decode < decodeWidth) {
+         ThreadID tid = *tid_itr;
+-        if (!stalls[tid].decode && !fetchQueue[tid].empty()) {
++        if (cpu->vmt.canRun(tid) && !stalls[tid].decode &&
++            !fetchQueue[tid].empty()) {
+             const auto& inst = fetchQueue[tid].front();
+             toDecode->insts[toDecode->size++] = inst;
+             DPRINTF(Fetch, "[tid:%i] [sn:%llu] Sending instruction to decode "
+@@ -1483,6 +1484,10 @@
+         high_pri = *pri_iter;
+ 
+         assert(high_pri <= numThreads);
++        if (!cpu->vmt.canRun(high_pri)) {
++            ++pri_iter;
++            continue;
++        }
+ 
+         if (fetchStatus[high_pri] == Running ||
+             fetchStatus[high_pri] == IcacheAccessComplete ||
+--- a/src/cpu/o3/inst_queue.cc
++++ b/src/cpu/o3/inst_queue.cc
+@@ -68,12 +68,15 @@
+     : SimObject(params),
+       iqPolicy(params.smtIQPolicy),
+       numThreads(params.numThreads),
++      vmtSlots(params.vmtSlots),
+       activeThreads(nullptr),
+       _freeEntries(params.numEntries),
+       _numEntries(params.numEntries),
+       _fuPool(params.fuPool)
+ {
+     assert(_fuPool);
++    fatal_if(vmtSlots && iqPolicy != SMTQueuePolicy::Partitioned,
++             "VMT requires a partitioned IQ");
+     // Figure out resource sharing policy
+     if (iqPolicy == SMTQueuePolicy::Dynamic) {
+         // Set Max Entries to Total IQs Capacity
+@@ -83,7 +86,7 @@
+ 
+     } else if (iqPolicy == SMTQueuePolicy::Partitioned) {
+         //@todo:make work if part_amt doesnt divide evenly.
+-        int part_amt = _numEntries / numThreads;
++        int part_amt = _numEntries / (vmtSlots ? vmtSlots : numThreads);
+ 
+         // Divide ROB up evenly
+         for (ThreadID tid = 0; tid < numThreads; tid++) {
+@@ -154,7 +157,7 @@
+ IQUnit::resetEntries()
+ {
+     if (iqPolicy != SMTQueuePolicy::Dynamic || numThreads > 1) {
+-        int active_threads = activeThreads->size();
++        int active_threads = vmtSlots ? vmtSlots : activeThreads->size();
+ 
+         for (ThreadID tid : *activeThreads) {
+             if (iqPolicy == SMTQueuePolicy::Partitioned) {
+@@ -986,6 +989,8 @@
+                 queueOnList[op_class] = false;
+             }
+ 
++            panic_if(!cpu->vmt.canRun(tid),
++                     "VMT non-squashed issue outside a running slot");
+             issuing_inst->setIssued();
+             ++total_issued;
+ 
+--- a/src/cpu/o3/inst_queue.hh
++++ b/src/cpu/o3/inst_queue.hh
+@@ -138,6 +138,7 @@
+ 
+     /** Number of Total Threads */
+     ThreadID numThreads;
++    unsigned vmtSlots;
+ 
+     /** Pointer to list of active threads. */
+     std::list<ThreadID> *activeThreads;
+--- a/src/cpu/o3/limits.hh
++++ b/src/cpu/o3/limits.hh
+@@ -47,7 +47,7 @@
+ {
+ 
+ static constexpr int MaxWidth = 16;
+-static constexpr int MaxThreads = 4;
++static constexpr int MaxThreads = 8;
+ 
+ } // namespace o3
+ } // namespace gem5
+--- a/src/cpu/o3/lsq.cc
++++ b/src/cpu/o3/lsq.cc
+@@ -117,9 +117,11 @@
+       lsqPolicy(params.smtLSQPolicy),
+       LQEntries(params.LQEntries),
+       SQEntries(params.SQEntries),
+-      maxLQEntries(maxLSQAllocation(lsqPolicy, LQEntries, params.numThreads,
++      maxLQEntries(maxLSQAllocation(lsqPolicy, LQEntries,
++                  params.vmtSlots ? params.vmtSlots : params.numThreads,
+                   params.smtLSQThreshold)),
+-      maxSQEntries(maxLSQAllocation(lsqPolicy, SQEntries, params.numThreads,
++      maxSQEntries(maxLSQAllocation(lsqPolicy, SQEntries,
++                  params.vmtSlots ? params.vmtSlots : params.numThreads,
+                   params.smtLSQThreshold)),
+       dcachePort(this, cpu_ptr),
+       numThreads(params.numThreads),
+@@ -452,6 +454,10 @@
+     LSQRequest *request = dynamic_cast<LSQRequest*>(pkt->senderState);
+     panic_if(!request, "Got packet back with unknown sender state\n");
+ 
++    // Service even a squashed load: its orphaned sender state identifies
++    // the parked logical owner until the original packet returns.
++    if (cpu->vmt.enabled() && !request->isSplit())
++        cpu->vmt.response(request->instruction(), request);
+     thread[cpu->contextToThread(request->contextId())].recvTimingResp(pkt);
+ 
+     if (pkt->isInvalidate()) {
+@@ -1488,6 +1494,8 @@
+     dcachePortStats.numRecvResp++;
+     dcachePortStats.numRecvRespBytes += pkt->getSize();
+ 
++    if (cpu->vmt.enabled() && cpu->vmt.rmsResponse(pkt))
++        return true;
+     return lsq->recvTimingResp(pkt);
+ }
+ 
+--- a/src/cpu/o3/lsq_unit.cc
++++ b/src/cpu/o3/lsq_unit.cc
+@@ -1226,6 +1226,10 @@
+ 
+     LSQRequest *request = dynamic_cast<LSQRequest*>(data_pkt->senderState);
+ 
++    const bool track = cpu->vmt.enabled() && isLoad &&
++        !request->isSplit() && !data_pkt->req->isLLSC() &&
++        !data_pkt->req->isUncacheable() &&
++        !data_pkt->req->isStrictlyOrdered() && !data_pkt->req->isPrefetch();
+     if (!lsq->cacheBlocked() &&
+         lsq->cachePortAvailable(isLoad)) {
+         if (!dcachePort->sendTimingReq(data_pkt)) {
+@@ -1242,6 +1246,8 @@
+         }
+         lsq->cachePortBusy(isLoad);
+         request->packetSent();
++        if (track)
++            cpu->vmt.sent(request->instruction(), request);
+     } else {
+         if (cache_got_blocked) {
+             lsq->cacheBlocked(true);
+--- a/src/cpu/o3/rob.cc
++++ b/src/cpu/o3/rob.cc
+@@ -76,7 +76,8 @@
+         DPRINTF(Fetch, "ROB sharing policy set to Partitioned\n");
+ 
+         //@todo:make work if part_amt doesnt divide evenly.
+-        int part_amt = numEntries / numThreads;
++        int part_amt = numEntries /
++            (params.vmtSlots ? params.vmtSlots : numThreads);
+ 
+         //Divide ROB up evenly
+         for (ThreadID tid = 0; tid < numThreads; tid++) {
+@@ -149,7 +150,8 @@
+ ROB::resetEntries()
+ {
+     if (robPolicy != SMTQueuePolicy::Dynamic || numThreads > 1) {
+-        auto active_threads = activeThreads->size();
++        auto active_threads = cpu->vmt.enabled() ?
++            cpu->vmt.numSlots() : activeThreads->size();
+ 
+         for (ThreadID tid : *activeThreads) {
+             if (robPolicy == SMTQueuePolicy::Partitioned) {
+--- /dev/null
++++ b/src/cpu/o3/vmt.cc
+@@ -0,0 +1,378 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// Long-latency load triggered, precise squash and replay for gem5 O3 SE.
++#include "cpu/o3/vmt.hh"
++#include "cpu/o3/vmt_rms.hh"
++
++#include <algorithm>
++
++#include "base/logging.hh"
++#include "cpu/o3/cpu.hh"
++#include "cpu/o3/dyn_inst.hh"
++#include "cpu/thread_context.hh"
++#include "enums/CommitPolicy.hh"
++#include "enums/SMTFetchPolicy.hh"
++#include "enums/SMTQueuePolicy.hh"
++#include "params/BaseO3CPU.hh"
++#include "sim/full_system.hh"
++
++namespace gem5
++{
++// ARM SE sensitivity model. No-op in the default, ASID-tagged configuration.
++void vmtEvictAsid(ThreadContext *);
++
++namespace o3
++{
++
++VMT::Stats::Stats(CPU *cpu, unsigned count)
++    : statistics::Group(cpu, "vmt"),
++      ADD_STAT(switches, statistics::units::Count::get(),
++               "Swaps requested at a long-latency load at the ROB head"),
++      ADD_STAT(wakeups, statistics::units::Count::get(),
++               "Matching responses to suspended head loads"),
++      ADD_STAT(switchIns, statistics::units::Count::get(),
++               "Completed swaps after draining and modeled delay"),
++      ADD_STAT(exitRefills, statistics::units::Count::get(),
++               "Slots refilled after their previous owner exited"),
++      ADD_STAT(noReady, statistics::units::Count::get(),
++               "Distinct eligible loads delayed by no ready replacement"),
++      ADD_STAT(blockedCycles, statistics::units::Cycle::get(),
++               "Sum of context cycles waiting for a matching response"),
++      ADD_STAT(switchSlotCycles, statistics::units::Cycle::get(),
++               "Slot cycles charged to context transfer plus ASID change"),
++      ADD_STAT(drainSlotCycles, statistics::units::Cycle::get(),
++               "Slot cycles spent draining a squashed context"),
++      ADD_STAT(runningSlotCycles, statistics::units::Cycle::get(),
++               "Slot cycles assigned to running contexts, including stalls"),
++      ADD_STAT(emptySlotCycles, statistics::units::Cycle::get(),
++               "Unassigned slot cycles including tail effects"),
++      ADD_STAT(maxRunning, statistics::units::Count::get(),
++               "Peak number of contexts with execution permission"),
++      ADD_STAT(maxResident, statistics::units::Count::get(),
++               "Peak number of contexts owning any ROB, IQ or LSQ entries"),
++      ADD_STAT(maxROB, statistics::units::Count::get(), "Peak ROB use"),
++      ADD_STAT(maxIQ, statistics::units::Count::get(), "Peak IQ use"),
++      ADD_STAT(maxLQ, statistics::units::Count::get(), "Peak LQ use"),
++      ADD_STAT(maxSQ, statistics::units::Count::get(), "Peak SQ use"),
++      ADD_STAT(squashedROB, statistics::units::Count::get(),
++               "ROB entries discarded at VMT swaps, including head loads"),
++      ADD_STAT(requestAge, statistics::units::Cycle::get(),
++               "Sum of triggering request ages at swap decision"),
++      ADD_STAT(wakeLatency, statistics::units::Cycle::get(),
++               "Sum of cycles from decision to arrival of original response"),
++      ADD_STAT(swapsByThread, statistics::units::Count::get(),
++               "Swaps by outgoing logical context"),
++      ADD_STAT(activeByThread, statistics::units::Cycle::get(),
++               "Cycles granted per logical context"),
++      ADD_STAT(wakeByThread, statistics::units::Count::get(),
++               "Matched wakeups per logical context")
++{
++    swapsByThread.init(count);
++    activeByThread.init(count);
++    wakeByThread.init(count);
++}
++
++VMT::VMT(CPU *c, const BaseO3CPUParams &p)
++    : cpu(c), slots(p.vmtSlots), logical(p.numThreads),
++      missCycles(p.vmtMissCycles), switchCycles(p.vmtSwitchCycles),
++      asidCycles(p.vmtAsidCycles),
++      drainGuard(std::max({uint64_t(p.commitToIEWDelay),
++                           uint64_t(p.commitToRenameDelay),
++                           uint64_t(p.commitToDecodeDelay),
++                           uint64_t(p.commitToFetchDelay)})),
++      robBudget(p.numROBEntries), lqBudget(p.LQEntries),
++      sqBudget(p.SQEntries), stats(c, p.numThreads)
++{
++    if (!enabled())
++        return;
++    fatal_if(FullSystem || slots > logical || logical > MaxThreads ||
++             logical != p.workload.size() || logical < 2,
++             "VMT needs one SE process per logical context and "
++             "1 <= vmtSlots <= numThreads, numThreads >= 2");
++    fatal_if(p.smtFetchPolicy != SMTFetchPolicy::RoundRobin ||
++             p.smtCommitPolicy != CommitPolicy::RoundRobin ||
++             p.smtROBPolicy != SMTQueuePolicy::Partitioned ||
++             p.smtLSQPolicy != SMTQueuePolicy::Partitioned ||
++             p.smtNumFetchingThreads != 1 || drainGuard != 1 ||
++             p.squashWidth.has_value(),
++             "VMT needs RR fetch/commit, one fetch slot, partitioned "
++             "ROB/LSQ, 1-cycle commit feedback and full-width squash");
++    for (const auto *iq : p.instQueues)
++        iqBudget += iq->numEntries();
++    fatal_if(slots > std::min({iqBudget, robBudget, lqBudget, sqBudget}),
++             "Not enough entries for one partition per physical slot");
++
++    rms = std::make_unique<VmtRms>(cpu, p);
++    for (unsigned i = 0; i < slots; ++i)
++        activate(i, i);
++    for (unsigned i = slots; i < logical; ++i)
++        queue.push_back(i);
++    inform("VMT_CONFIG slots=%u logical=%u miss=%u state=%u asid=%u "
++           "ROB=%u IQ=%u LQ=%u SQ=%u",
++           slots, logical, missCycles, switchCycles, asidCycles,
++           robBudget, iqBudget, lqBudget, sqBudget);
++}
++
++ThreadID
++VMT::takeReady()
++{
++    // One circular scan. Never pick an unreturned load, even at the tail.
++    size_t remaining = queue.size();
++    while (remaining--) {
++        const ThreadID tid = queue.front();
++        queue.pop_front();
++        auto &ctx = context[tid];
++        panic_if((ctx.state != Ready && ctx.state != Waiting) ||
++                 ctx.slot != -1, "Inconsistent VMT queue membership");
++        if (ctx.state == Ready) {
++            panic_if(ctx.wakeOn, "VMT tried to resume before response");
++            ctx.state = Reserved;
++            return tid;
++        }
++        queue.push_back(tid);
++    }
++    return InvalidThreadID;
++}
++
++void
++VMT::activate(unsigned idx, ThreadID tid)
++{
++    auto &ctx = context[tid];
++    panic_if((ctx.state != Reserved && ctx.state != Ready) ||
++             ctx.slot != -1 || ctx.wakeOn,
++             "VMT activated a non-ready context");
++    ctx.state = Running;
++    ctx.slot = idx;
++    slot[idx] = Slot{};
++    slot[idx].owner = tid;
++}
++
++void
++VMT::retire(ThreadID tid)
++{
++    auto &ctx = context[tid];
++    panic_if(ctx.state != Running || ctx.slot < 0 ||
++             slot[ctx.slot].owner != tid,
++             "VMT retirement without an execution slot");
++    slot[ctx.slot] = Slot{};
++    ctx.state = Finished;
++    ctx.slot = -1;
++}
++
++VMT::~VMT() = default;
++
++void
++VMT::committed(const DynInstPtr &inst)
++{
++    context[inst->threadNumber].needProgress = false;
++    rms->committed(inst);
++}
++
++void
++VMT::issueRms()
++{
++    rms->issue(cpu->iew.ldstQueue);
++}
++
++bool
++VMT::rmsResponse(Packet *pkt)
++{
++    return rms->response(pkt);
++}
++
++void
++VMT::sent(const DynInstPtr &inst, const void *request)
++{
++    if (!missCycles || inst->isMicroop() || inst->isAtomic() ||
++        inst->isDataPrefetch() || inst->isInstPrefetch() ||
++        inst->isHtmCmd() || inst->strictlyOrdered() || inst->isSquashed())
++        return;
++    // Only single-packet, cacheable, ordinary reads are tracked. Retain the
++    // original sender-state identity as well as the dynamic instruction tag.
++    pending[inst->seqNum] = {inst->threadNumber, now, request};
++}
++
++void
++VMT::response(const DynInstPtr &inst, const void *request)
++{
++    const auto it = pending.find(inst->seqNum);
++    if (it == pending.end() || it->second.request != request)
++        return;
++    const ThreadID tid = inst->threadNumber;
++    panic_if(it->second.tid != tid, "VMT response context mismatch");
++    pending.erase(it);
++    auto &ctx = context[tid];
++    if (ctx.wakeOn != inst->seqNum)
++        return;
++    panic_if(ctx.state != Waiting && ctx.state != Draining,
++             "VMT wakeup for a context not suspended");
++    ctx.wakeOn = 0;
++    if (ctx.state == Waiting)
++        ctx.state = Ready;
++    ++stats.wakeups;
++    ++stats.wakeByThread[tid];
++    stats.wakeLatency += uint64_t(cpu->curCycle()) - ctx.suspendedAt;
++    cpu->wakeCPU();
++}
++
++bool
++VMT::startSwap(const DynInstPtr &inst)
++{
++    if (!missCycles || !inst->isLoad() || inst->readyToCommit() ||
++        inst->isExecuted() || inst->isSquashed() || inst->getFault() != NoFault)
++        return false;
++    const ThreadID tid = inst->threadNumber;
++    auto &ctx = context[tid];
++    // Force forward progress even if a reloaded cache line is evicted again
++    // before this process can reclaim a slot.
++    if (ctx.state != Running || ctx.needProgress)
++        return false;
++    const auto it = pending.find(inst->seqNum);
++    if (it == pending.end() || now - it->second.sentAt < missCycles)
++        return false;
++    panic_if(it->second.tid != tid, "VMT request owner mismatch");
++    const ThreadID replacement = takeReady();
++    if (replacement == InvalidThreadID) {
++        if (ctx.skipped != inst->seqNum) {
++            ctx.skipped = inst->seqNum;
++            ++stats.noReady;
++        }
++        return false;
++    }
++
++    auto &s = slot[ctx.slot];
++    panic_if(s.owner != tid || s.next != InvalidThreadID,
++             "VMT replacement already in progress");
++    s.next = replacement;
++    s.started = now;
++    s.delayLeft = uint64_t(switchCycles) + asidCycles;
++    ctx.state = Draining;
++    ctx.wakeOn = inst->seqNum;
++    ctx.suspendedAt = now;
++    ctx.needProgress = true;
++    ++stats.switches;
++    ++stats.swapsByThread[tid];
++    stats.requestAge += now - it->second.sentAt;
++    stats.squashedROB += cpu->rob.countInsts(tid);
++    gem5::vmtEvictAsid(cpu->tcBase(tid));
++    return true;
++}
++
++void
++VMT::service(unsigned idx)
++{
++    auto &s = slot[idx];
++    if (s.owner == InvalidThreadID) {
++        const ThreadID tid = takeReady();
++        if (tid != InvalidThreadID) {
++            ++stats.exitRefills;
++            activate(idx, tid);
++        }
++        return;
++    }
++    if (s.next == InvalidThreadID)
++        return;
++
++    // Commit has initiated a real squash, including the head load. Keep
++    // ownership until the feedback has arrived and the ROB/IQ/LSQ are clear.
++    // The LSQ sender state can outlive its queue entry and wake a parked task.
++    const ThreadID old = s.owner;
++    if (now - s.started <= drainGuard || !cpu->rob.isEmpty(old) ||
++        cpu->iew.instQueue.getCount(old) ||
++        cpu->iew.ldstQueue.getCount(old)) {
++        ++stats.drainSlotCycles;
++        return;
++    }
++    if (s.delayLeft) {
++        --s.delayLeft;
++        ++stats.switchSlotCycles;
++        return;
++    }
++    if (rms->hold(idx, old, s.next))
++        return;
++    auto &out = context[old];
++    out.slot = -1;
++    out.state = out.wakeOn ? Waiting : Ready;
++    queue.push_back(old);
++    activate(idx, s.next);
++    ++stats.switchIns;
++}
++
++void
++VMT::audit()
++{
++    unsigned running = 0, resident = 0, rob = 0, iq = 0, lq = 0, sq = 0;
++    for (unsigned id = 0; id < logical; ++id) {
++        const auto &ctx = context[id];
++        if (ctx.wakeOn)
++            ++stats.blockedCycles;
++        if (ctx.state == Running) {
++            ++running;
++            ++stats.activeByThread[id];
++            ++stats.runningSlotCycles;
++        }
++        const unsigned r = cpu->rob.countInsts(id);
++        const unsigned q = cpu->iew.instQueue.getCount(id);
++        const unsigned l = cpu->iew.ldstQueue.numLoads(id);
++        const unsigned s = cpu->iew.ldstQueue.numStores(id);
++        if (r || q || l || s) {
++            panic_if(ctx.slot < 0 || slot[ctx.slot].owner != id,
++                     "VMT inactive context retained pipeline resources");
++            ++resident;
++        }
++        rob += r;
++        iq += q;
++        lq += l;
++        sq += s;
++    }
++    panic_if(running > slots || resident > slots || rob > robBudget ||
++             iq > iqBudget || lq > lqBudget || sq > sqBudget,
++             "VMT physical capacity exceeded");
++    auto peak = [](statistics::Scalar &v, unsigned current) {
++        if (current > v.value())
++            v = current;
++    };
++    peak(stats.maxRunning, running);
++    peak(stats.maxResident, resident);
++    peak(stats.maxROB, rob);
++    peak(stats.maxIQ, iq);
++    peak(stats.maxLQ, lq);
++    peak(stats.maxSQ, sq);
++}
++
++void
++VMT::tick()
++{
++    rms->initialize();
++    // With no oversubscription, preserve the stock O3 idle clock gating.
++    // CPU::wakeCPU includes skipped idle cycles in numCycles. Neither
++    // slot can be transferring or pending a replacement in this case.
++    const uint64_t cycle = cpu->curCycle();
++    if (logical == slots && cycle > now + 1) {
++        const uint64_t skipped = cycle - now - 1;
++        for (unsigned i = 0; i < slots; ++i) {
++            const ThreadID tid = slot[i].owner;
++            if (tid == InvalidThreadID) {
++                stats.emptySlotCycles += skipped;
++            } else {
++                panic_if(context[tid].state != Running,
++                         "Unaccounted VMT transfer during CPU idle");
++                stats.activeByThread[tid] += skipped;
++                stats.runningSlotCycles += skipped;
++            }
++        }
++    }
++    now = cycle;
++    for (unsigned i = 0; i < slots; ++i) {
++        service(i);
++        if (slot[i].owner == InvalidThreadID)
++            ++stats.emptySlotCycles;
++    }
++    audit();
++    // Keep the scheduler counting down even when both slots are changing
++    // owners and no pipeline stage has work this cycle.
++    if (logical > slots)
++        cpu->activityThisCycle();
++}
++
++} // namespace o3
++} // namespace gem5
+--- /dev/null
++++ b/src/cpu/o3/vmt.hh
+@@ -0,0 +1,125 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// AArch64 SE experiment: precise squash/replay on a long-latency head load.
++// The SE ThreadContexts hold functional context state, not execution rights.
++#ifndef __CPU_O3_VMT_HH__
++#define __CPU_O3_VMT_HH__
++
++#include <array>
++#include <cstdint>
++#include <deque>
++#include <memory>
++#include <unordered_map>
++
++#include "base/statistics.hh"
++#include "base/types.hh"
++#include "cpu/inst_seq.hh"
++#include "cpu/o3/dyn_inst_ptr.hh"
++#include "cpu/o3/limits.hh"
++
++namespace gem5
++{
++struct BaseO3CPUParams;
++class Packet;
++namespace o3
++{
++class CPU;
++class VmtRms;
++
++class VMT
++{
++  public:
++    VMT(CPU *cpu, const BaseO3CPUParams &params);
++
++    bool enabled() const { return slots != 0; }
++    unsigned numSlots() const { return slots; }
++    bool canRun(ThreadID tid) const
++    {
++        return !enabled() || context[tid].state == Running;
++    }
++
++    void tick();
++    void retire(ThreadID tid);
++    ~VMT();
++    void committed(const DynInstPtr &inst);
++    void issueRms();
++    bool rmsResponse(Packet *pkt);
++    void sent(const DynInstPtr &inst, const void *request);
++    void response(const DynInstPtr &inst, const void *request);
++    bool startSwap(const DynInstPtr &inst);
++
++  private:
++    CPU *const cpu;
++    std::unique_ptr<VmtRms> rms;
++    const unsigned slots;
++    const unsigned logical;
++    const unsigned missCycles;
++    const unsigned switchCycles;
++    const unsigned asidCycles;
++    const unsigned drainGuard;
++    const unsigned robBudget;
++    const unsigned lqBudget;
++    const unsigned sqBudget;
++    unsigned iqBudget = 0;
++    uint64_t now = 0;
++
++    enum State { Ready, Running, Draining, Waiting, Reserved, Finished };
++    struct Context {
++        State state = Ready;
++        int slot = -1;
++        InstSeqNum wakeOn = 0;
++        InstSeqNum skipped = 0;
++        bool needProgress = false;
++        uint64_t suspendedAt = 0;
++    };
++    struct Slot {
++        ThreadID owner = InvalidThreadID;
++        ThreadID next = InvalidThreadID;
++        uint64_t started = 0;
++        uint64_t delayLeft = 0;
++    };
++    struct Pending {
++        ThreadID tid;
++        uint64_t sentAt;
++        const void *request;
++    };
++
++    std::array<Context, MaxThreads> context;
++    std::array<Slot, MaxThreads> slot;
++    std::deque<ThreadID> queue;
++    std::unordered_map<InstSeqNum, Pending> pending;
++
++    ThreadID takeReady();
++    void activate(unsigned idx, ThreadID tid);
++    void service(unsigned idx);
++    void audit();
++
++    struct Stats : public statistics::Group {
++        Stats(CPU *cpu, unsigned count);
++        statistics::Scalar switches;
++        statistics::Scalar wakeups;
++        statistics::Scalar switchIns;
++        statistics::Scalar exitRefills;
++        statistics::Scalar noReady;
++        statistics::Scalar blockedCycles;
++        statistics::Scalar switchSlotCycles;
++        statistics::Scalar drainSlotCycles;
++        statistics::Scalar runningSlotCycles;
++        statistics::Scalar emptySlotCycles;
++        statistics::Scalar maxRunning;
++        statistics::Scalar maxResident;
++        statistics::Scalar maxROB;
++        statistics::Scalar maxIQ;
++        statistics::Scalar maxLQ;
++        statistics::Scalar maxSQ;
++        statistics::Scalar squashedROB;
++        statistics::Scalar requestAge;
++        statistics::Scalar wakeLatency;
++        statistics::Vector swapsByThread;
++        statistics::Vector activeByThread;
++        statistics::Vector wakeByThread;
++    } stats;
++};
++
++} // namespace o3
++} // namespace gem5
++#endif
+--- /dev/null
++++ b/src/cpu/o3/vmt_rms.cc
+@@ -0,0 +1,344 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// RMS traffic uses the same classic D-cache request port as program loads.
++// Each completed load is compared against an independent functional image.
++#include "cpu/o3/vmt_rms.hh"
++
++#include <cstdlib>
++
++#include "arch/arm/page_size.hh"
++#include "arch/arm/regs/cc.hh"
++#include "arch/arm/regs/int.hh"
++#include "base/logging.hh"
++#include "cpu/o3/cpu.hh"
++#include "cpu/o3/dyn_inst.hh"
++#include "cpu/o3/lsq.hh"
++#include "cpu/thread_context.hh"
++#include "mem/packet_access.hh"
++#include "params/BaseO3CPU.hh"
++#include "sim/se_workload.hh"
++#include "sim/system.hh"
++
++namespace gem5
++{
++namespace o3
++{
++
++namespace
++{
++constexpr unsigned IntCount = ArmISA::int_reg::NumRegs;
++constexpr unsigned ScalarCount = IntCount + ArmISA::cc_reg::NumRegs;
++}
++
++VmtRms::Stats::Stats(CPU *cpu)
++    : statistics::Group(cpu, "vmtRms"),
++      ADD_STAT(saves, statistics::units::Count::get(),
++               "Dirty scalar words to save on mid-task swaps"),
++      ADD_STAT(restores, statistics::units::Count::get(),
++               "Words restored using both histories and initial differences"),
++      ADD_STAT(saveBytes, statistics::units::Byte::get(),
++               "Payload of register save operations, before line effects"),
++      ADD_STAT(restoreBytes, statistics::units::Byte::get(),
++               "Payload of register restore operations, before line effects"),
++      ADD_STAT(nominalCycles, statistics::units::Cycle::get(),
++               "Transfer cycle lower bound at the selected per-slot rate"),
++      ADD_STAT(slotCycles, statistics::units::Cycle::get(),
++               "Total slots blocked for RMS transfers, including responses"),
++      ADD_STAT(packets, statistics::units::Count::get(),
++               "RMS D-cache requests accepted"),
++      ADD_STAT(responses, statistics::units::Count::get(),
++               "RMS D-cache responses received"),
++      ADD_STAT(checked, statistics::units::Count::get(),
++               "Read-back payloads verified against retained scalar state"),
++      ADD_STAT(retries, statistics::units::Count::get(),
++               "RMS packet sends rejected by D-cache"),
++      ADD_STAT(untrackedDests, statistics::units::Count::get(),
++               "Committed non-scalar destinations outside transfer model"),
++      ADD_STAT(recoveredDirty, statistics::units::Count::get(),
++               "Scalar value changes not attributed to committed destinations"),
++      ADD_STAT(initialVariants, statistics::units::Count::get(),
++               "Scalar positions with distinct values at process startup"),
++      ADD_STAT(additionalRestores, statistics::units::Count::get(),
++               "Extra restore words over incoming written OR outgoing dirty"),
++      ADD_STAT(legacyDifferent, statistics::units::Count::get(),
++               "Additional words that actually differ at handoff"),
++      ADD_STAT(handoffChecks, statistics::units::Count::get(),
++               "Transfers audited by reconstructing the complete scalar state"),
++      ADD_STAT(handoffWords, statistics::units::Count::get(),
++               "Scalar words compared including untouched positions")
++{}
++
++VmtRms::VmtRms(CPU *c, const BaseO3CPUParams &p)
++    : cpu(c), slots(p.vmtSlots), logical(p.numThreads),
++      lanes(p.vmtRmsLanes), timing(p.vmtRmsTiming), stats(c)
++{
++    static_assert(ScalarCount <= Words, "Increase the scalar mask size");
++    fatal_if(timing && !lanes, "Timing RMS needs a nonzero vmtRmsLanes");
++    fatal_if(lanes > Words, "Too many RMS lanes");
++}
++
++// Use flat IDs to read the committed rename map, including banked integer
++// registers. The controller never uses a renamed speculative destination.
++RegVal
++VmtRms::scalar(ThreadID tid, unsigned word) const
++{
++    if (word < IntCount)
++        return cpu->getArchReg(ArmISA::flatIntRegClass[word], tid);
++    return cpu->getArchReg(ArmISA::ccRegClass[word - IntCount], tid);
++}
++
++void
++VmtRms::initialize()
++{
++    if (initialized)
++        return;
++    initialized = true;
++    auto *se = dynamic_cast<SEWorkload *>(cpu->system->workload);
++    fatal_if(!se, "RMS requires SE address spaces");
++    // Keep page allocation, transfer count and arbitration identical.
++    // Only the offset inside each private page changes in the layout test.
++    const char *layout = std::getenv("VMT_RMS_STRIDE_LINES");
++    fatal_if(layout && ((*layout != '0' && *layout != '7') || layout[1]),
++             "VMT_RMS_STRIDE_LINES must be 0 (aligned) or 7 (staggered)");
++    const unsigned stride = layout && *layout == '7' ? 7 : 0;
++    const Addr line = cpu->system->cacheLineSize();
++    for (unsigned i = 0; i < logical; ++i) {
++        auto &frame = frames[i];
++        for (unsigned word = 0; word < ScalarCount; ++word) {
++            frame.image[word] = scalar(i, word);
++            if (frame.image[word] != frames[0].image[word])
++                initialDifferences.set(word);
++        }
++        if (timing) {
++            // Allocate from the SE physical allocator, never from a guessed
++            // high address. No Process page table points to these pages.
++            const Addr page = se->allocPhysPages(1);
++            const Addr offset = Addr(i) * stride * line;
++            fatal_if(offset + ScalarCount * Bytes > ArmISA::PageBytes,
++                     "RMS frame for tid=%u would cross the reserved page", i);
++            frame.base = page + offset;
++            cpu->system->physProxy.writeBlob(frame.base, frame.image.data(),
++                                             ScalarCount * Bytes);
++            inform("VMT_RMS tid=%u pa=%#x scalarWords=%u page=%#x "
++                   "strideLines=%u lineBytes=%u offset=%u",
++                   i, frame.base, ScalarCount, page, stride, line, offset);
++        }
++    }
++    stats.initialVariants += initialDifferences.count();
++    inform("VMT_RMS_MASK initialVariants=%u scalarWords=%u",
++           unsigned(initialDifferences.count()), ScalarCount);
++}
++
++void
++VmtRms::committed(const DynInstPtr &inst)
++{
++    if (!inst->readPredicate())
++        return;
++    auto &dirty = frames[inst->threadNumber].dirty;
++    for (size_t d = 0; d < inst->numDestRegs(); ++d) {
++        const auto &reg = inst->flattenedDestIdx(d);
++        switch (reg.classValue()) {
++          case IntRegClass:
++            if (reg != ArmISA::int_reg::Zero)
++                dirty.set(reg.index());
++            break;
++          case CCRegClass:
++            if (reg != ArmISA::cc_reg::Zero)
++                dirty.set(IntCount + reg.index());
++            break;
++          case InvalidRegClass:
++            break;
++          default:
++            ++stats.untrackedDests;
++            break;
++        }
++    }
++}
++
++void
++VmtRms::start(unsigned idx, ThreadID old, ThreadID incoming)
++{
++    auto &t = transfers[idx];
++    auto &out = frames[old];
++    auto &in = frames[incoming];
++    panic_if(t.pending || t.retry || !t.ops.empty() || old == incoming,
++             "RMS transfer reuse while busy");
++    ++t.epoch;
++    t.busy = true;
++
++    // Capture implicit SE register changes as well, e.g. a syscall return
++    // directly updating the architectural state instead of an O3 dest.
++    for (unsigned w = 0; w < ScalarCount; ++w) {
++        const auto value = scalar(old, w);
++        if (value != out.image[w] && !out.dirty.test(w)) {
++            out.dirty.set(w);
++            ++stats.recoveredDirty;
++        }
++        out.image[w] = value;
++    }
++    const Mask save = out.dirty;
++    // Different processes can enter with different initial registers.
++    // If an outgoing process resumed with a non-default register, it
++    // could also still hold that value across a read-only epoch.
++    // Use masks alone for scheduling. Value comparisons below are audit
++    // instrumentation, never an oracle for deciding which packets to issue.
++    const Mask legacy = in.written | save;
++    const Mask restore = legacy | out.written | initialDifferences;
++    stats.additionalRestores += (restore & ~legacy).count();
++    for (unsigned w = 0; w < ScalarCount; ++w) {
++        if (!legacy.test(w) && out.image[w] != in.image[w]) {
++            ++stats.legacyDifferent;
++            panic_if(!restore.test(w), "Missing scalar state at handoff");
++        }
++    }
++    if (timing)
++        t.shadow = out.image;
++    out.written |= save;
++    out.dirty.reset();
++    stats.saves += save.count();
++    stats.restores += restore.count();
++    stats.saveBytes += save.count() * Bytes;
++    stats.restoreBytes += restore.count() * Bytes;
++    if (!lanes)
++        return;
++    const uint64_t lower = (save.count() + lanes - 1) / lanes +
++                            (restore.count() + lanes - 1) / lanes;
++    stats.nominalCycles += lower;
++    if (!timing) {
++        t.remaining = lower;
++        return;
++    }
++
++    // First dispatch stores, then loads in a new cycle. The physical frames
++    // are distinct so their responses may overlap. No owner can be resumed
++    // until all sends and acknowledgements for this transfer are complete.
++    for (unsigned w = 0; w < ScalarCount; ++w)
++        if (save.test(w))
++            t.ops.push_back({old, w, false});
++    for (unsigned w = 0; w < ScalarCount; ++w)
++        if (restore.test(w))
++            t.ops.push_back({incoming, w, true});
++}
++
++bool
++VmtRms::hold(unsigned idx, ThreadID old, ThreadID incoming)
++{
++    auto &t = transfers[idx];
++    if (!t.busy)
++        start(idx, old, incoming);
++    if (t.remaining || !t.ops.empty() || t.pending) {
++        if (t.remaining)
++            --t.remaining;
++        ++stats.slotCycles;
++        return true;
++    }
++    if (timing) {
++        // A reused slot begins with the outgoing values. Only successful
++        // read responses may replace words in its audit image. The entire
++        // result must match the incoming context, including skipped words.
++        for (unsigned w = 0; w < ScalarCount; ++w) {
++            panic_if(t.shadow[w] != frames[incoming].image[w] ||
++                     t.shadow[w] != scalar(incoming, w),
++                     "RMS handoff mismatch: %u -> %u word=%u",
++                     old, incoming, w);
++        }
++        ++stats.handoffChecks;
++        stats.handoffWords += ScalarCount;
++    }
++    t.busy = false;
++    return false;
++}
++
++Packet *
++VmtRms::packet(unsigned idx, const Op &op)
++{
++    const auto &frame = frames[op.tid];
++    auto req = std::make_shared<Request>(
++        frame.base + op.word * Bytes, Bytes, Request::Flags{},
++        cpu->dataRequestorId());
++    req->setContext(cpu->tcBase(op.tid)->contextId());
++    req->taskId(cpu->taskId());
++    auto *pkt = op.read ? Packet::createRead(req) : Packet::createWrite(req);
++    pkt->allocate();
++    if (!op.read)
++        pkt->setRaw<RegVal>(frame.image[op.word]);
++    pkt->senderState = new Sender(idx, transfers[idx].epoch, op);
++    return pkt;
++}
++
++bool
++VmtRms::trySend(unsigned idx, LSQ &lsq)
++{
++    auto &t = transfers[idx];
++    const auto op = t.ops.front();
++    if (lsq.cacheBlocked() || !lsq.cachePortAvailable(op.read))
++        return false;
++    if (!t.retry)
++        t.retry = packet(idx, op);
++    if (!lsq.getDataPort().sendTimingReq(t.retry)) {
++        // LSQ::recvReqRetry clears this flag. Preserve the rejected packet
++        // and retry only after that handshake, never bypass demand traffic.
++        lsq.cacheBlocked(true);
++        ++stats.retries;
++        return false;
++    }
++    lsq.cachePortBusy(op.read);
++    t.retry = nullptr;
++    t.ops.pop_front();
++    ++t.pending;
++    ++stats.packets;
++    return true;
++}
++
++void
++VmtRms::issue(LSQ &lsq)
++{
++    if (!timing)
++        return;
++    // IEW has issued demand operations and store writebacks already.
++    // Share its physical ports and arbitrate the first slot round-robin.
++    for (unsigned n = 0; n < slots; ++n) {
++        const unsigned idx = (first + n) % slots;
++        auto &t = transfers[idx];
++        if (t.ops.empty())
++            continue;
++        const bool read = t.ops.front().read;
++        for (unsigned k = 0; k < lanes && !t.ops.empty(); ++k) {
++            if (t.ops.front().read != read || !trySend(idx, lsq))
++                break;
++        }
++    }
++    first = (first + 1) % slots;
++}
++
++bool
++VmtRms::response(Packet *pkt)
++{
++    if (!timing)
++        return false;
++    auto *sender = dynamic_cast<Sender *>(pkt->senderState);
++    if (!sender)
++        return false;
++    auto &t = transfers[sender->slot];
++    const auto op = sender->op;
++    const auto &frame = frames[op.tid];
++    panic_if(!t.busy || sender->epoch != t.epoch || !t.pending ||
++             pkt->isError() || pkt->getAddr() != frame.base + op.word * Bytes,
++             "Invalid RMS timing response");
++    if (op.read) {
++        const auto value = pkt->getRaw<RegVal>();
++        panic_if(value != frame.image[op.word] ||
++                 value != scalar(op.tid, op.word),
++                 "RMS read-back mismatch: tid=%d word=%u", op.tid, op.word);
++        t.shadow[op.word] = value;
++        ++stats.checked;
++    }
++    --t.pending;
++    ++stats.responses;
++    delete sender;
++    pkt->senderState = nullptr;
++    delete pkt;
++    return true;
++}
++
++} // namespace o3
++} // namespace gem5
+--- /dev/null
++++ b/src/cpu/o3/vmt_rms.hh
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// AArch64 scalar subset of the register-state save/restore path.
++#ifndef __CPU_O3_VMT_RMS_HH__
++#define __CPU_O3_VMT_RMS_HH__
++
++#include <array>
++#include <bitset>
++#include <cstdint>
++#include <deque>
++
++#include "base/statistics.hh"
++#include "base/types.hh"
++#include "cpu/o3/dyn_inst_ptr.hh"
++#include "cpu/o3/limits.hh"
++#include "mem/packet.hh"
++
++namespace gem5
++{
++struct BaseO3CPUParams;
++
++namespace o3
++{
++class CPU;
++class LSQ;
++
++class VmtRms
++{
++  public:
++    VmtRms(CPU *cpu, const BaseO3CPUParams &params);
++    void initialize();
++    void committed(const DynInstPtr &inst);
++    bool hold(unsigned idx, ThreadID old, ThreadID incoming);
++    void issue(LSQ &lsq);
++    bool response(Packet *packet);
++
++  private:
++    static constexpr unsigned Words = 64;
++    static constexpr unsigned Bytes = sizeof(RegVal);
++    using Mask = std::bitset<Words>;
++
++    CPU *const cpu;
++    const unsigned slots;
++    const unsigned logical;
++    const unsigned lanes;
++    const bool timing;
++    unsigned first = 0;
++    bool initialized = false;
++    // Include initial differences such as per-process stack pointers even
++    // when no simulated instruction has written the corresponding word.
++    Mask initialDifferences;
++
++    struct Frame {
++        Addr base = 0;
++        Mask dirty;
++        Mask written;
++        std::array<RegVal, Words> image{};
++    };
++    struct Op {
++        ThreadID tid;
++        unsigned word;
++        bool read;
++    };
++    struct Transfer {
++        uint64_t epoch = 0;
++        bool busy = false;
++        uint64_t remaining = 0;
++        unsigned pending = 0;
++        std::deque<Op> ops;
++        Packet *retry = nullptr;
++        // Audit the state that an actual reused slot would contain.
++        // This image never supplies data to the functional O3 model.
++        std::array<RegVal, Words> shadow{};
++    };
++    struct Sender : Packet::SenderState {
++        unsigned slot;
++        uint64_t epoch;
++        Op op;
++        Sender(unsigned s, uint64_t e, Op o) : slot(s), epoch(e), op(o) {}
++    };
++    std::array<Frame, MaxThreads> frames;
++    std::array<Transfer, MaxThreads> transfers;
++
++    RegVal scalar(ThreadID tid, unsigned word) const;
++    void start(unsigned idx, ThreadID old, ThreadID incoming);
++    Packet *packet(unsigned idx, const Op &op);
++    bool trySend(unsigned idx, LSQ &lsq);
++
++    struct Stats : public statistics::Group {
++        explicit Stats(CPU *cpu);
++        statistics::Scalar saves;
++        statistics::Scalar restores;
++        statistics::Scalar saveBytes;
++        statistics::Scalar restoreBytes;
++        statistics::Scalar nominalCycles;
++        statistics::Scalar slotCycles;
++        statistics::Scalar packets;
++        statistics::Scalar responses;
++        statistics::Scalar checked;
++        statistics::Scalar retries;
++        statistics::Scalar untrackedDests;
++        statistics::Scalar recoveredDirty;
++        statistics::Scalar initialVariants;
++        statistics::Scalar additionalRestores;
++        statistics::Scalar legacyDifferent;
++        statistics::Scalar handoffChecks;
++        statistics::Scalar handoffWords;
++    } stats;
++};
++
++} // namespace o3
++} // namespace gem5
++#endif
+--- a/src/arch/arm/ArmMMU.py
++++ b/src/arch/arm/ArmMMU.py
+@@ -98,6 +98,16 @@
+     cxx_class = "gem5::ArmISA::MMU"
+     cxx_header = "arch/arm/mmu.hh"
+ 
++    # Optional SE-only translation timing overlay for static process mixes.
++    seAsidTiming = Param.Bool(False, "Enable ASID-tagged SE translation timing")
++    seFlushOnSwap = Param.Bool(False, "Invalidate outgoing process TLB entries")
++    seITlbSize = Param.Unsigned(32, "SE ITLB entries")
++    seDTlbSize = Param.Unsigned(64, "SE DTLB entries")
++    seL2TlbSize = Param.Unsigned(512, "SE shared L2 TLB entries")
++    seL2Cycles = Param.Unsigned(6, "Extra cycles for unified TLB lookup")
++    seWalkCycles = Param.Unsigned(40, "Additional cycles on unified TLB miss")
++    seWalkers = Param.Unsigned(4, "Maximum simultaneous abstract SE walks")
++
+     # L2 TLBs
+     l2_shared = ArmTLB(
+         entry_type="unified", size=1280, assoc=5, partial_levels=["L2"]
+--- a/src/arch/arm/mmu.cc
++++ b/src/arch/arm/mmu.cc
+@@ -41,6 +41,7 @@
+ #include "arch/arm/mmu.hh"
+ 
+ #include "arch/arm/isa.hh"
++#include "arch/arm/se_asid_timing.hh"
+ #include "arch/arm/mpam.hh"
+ #include "arch/arm/reg_abi.hh"
+ #include "arch/arm/self_debug.hh"
+@@ -60,6 +61,14 @@
+ 
+ using namespace ArmISA;
+ 
++// ARM-only VMT lab build. Functional contexts keep distinct Process objects.
++void
++vmtEvictAsid(ThreadContext *tc)
++{
++    auto mmu = static_cast<ArmISA::MMU *>(tc->getMMUPtr());
++    if (mmu->seTiming) mmu->seTiming->evict(tc->getProcessPtr()->pid());
++}
++
+ MMU::MMU(const ArmMMUParams &p)
+     : BaseMMU(p),
+       itbStage2(p.stage2_itb),
+@@ -87,6 +96,7 @@
+         physAddrRange = 48;
+ 
+         _release = p.release_se;
++        if (p.seAsidTiming) seTiming = std::make_shared<SeAsidTiming>(this,p);
+     }
+ 
+     m5opRange = p.sys->m5opRange();
+@@ -356,11 +366,18 @@
+         return std::make_shared<GenericPageTableFault>(vaddr_tainted);
+     } else {
+         req->setPaddr(pte->paddr + p->pTable->pageOffset(vaddr));
++        if (vaddr == 0x40000000 && mode == Write) {
++            inform("LAB_MAP tid=%d pid=%d va=%#x pa=%#x", tc->threadId(),
++                p->pid(), vaddr, req->getPaddr());
++        }
+ 
+         if (pte->flags & EmulationPageTable::Uncacheable)
+             req->setFlags(Request::UNCACHEABLE);
+ 
+-        return finalizePhysical(req, tc, mode);
++        auto fault = finalizePhysical(req, tc, mode);
++        if (timing && translation && seTiming && fault == NoFault)
++            delay = seTiming->delay(req, vaddr, tc, translation, mode);
++        return fault;
+     }
+ }
+ 
+--- a/src/arch/arm/mmu.hh
++++ b/src/arch/arm/mmu.hh
+@@ -41,6 +41,7 @@
+ #ifndef __ARCH_ARM_MMU_HH__
+ #define __ARCH_ARM_MMU_HH__
+ 
++#include <memory>
+ #include "arch/arm/page_size.hh"
+ #include "arch/arm/regs/misc_types.hh"
+ #include "arch/arm/types.hh"
+@@ -58,6 +59,7 @@
+ 
+ namespace ArmISA {
+ 
++class SeAsidTiming;
+ class TableWalker;
+ class TLB;
+ struct TlbEntry;
+@@ -179,6 +181,7 @@
+     };
+ 
+     MMU(const ArmMMUParams &p);
++    std::shared_ptr<SeAsidTiming> seTiming;
+ 
+     void init() override;
+ 
+--- /dev/null
++++ b/src/arch/arm/se_asid_timing.hh
+@@ -0,0 +1,130 @@
++// Optional AArch64 SE timing overlay. Linux SE still owns functional mappings.
++// Scope: static independent processes with persistent, unique PIDs, 4 KiB pages.
++// The model has fully associative LRU I/D TLBs, a unified second level and
++// bounded abstract walk units. No guest page-table traffic or OS TLBI emulation.
++#ifndef VMT_SE_ASID_TIMING_HH
++#define VMT_SE_ASID_TIMING_HH
++
++#include <algorithm>
++#include <list>
++#include <map>
++#include <tuple>
++#include <vector>
++#include "arch/arm/mmu.hh"
++#include "cpu/base.hh"
++#include "params/ArmMMU.hh"
++#include "sim/process.hh"
++
++namespace gem5::ArmISA {
++class SeAsidTiming : public statistics::Group {
++    // Thread ID is NOT a translation tag. Use a unique, stable address-space
++    // token for each statically loaded process, and a generation for flushes.
++    using Key = std::pair<uint64_t, Addr>;
++    struct Lru {
++        using Entry = std::pair<Key,Addr>;
++        std::list<Entry> lines;
++        const unsigned capacity;
++        Lru(unsigned size) : capacity(size) {}
++        bool lookup(const Key &k, Addr ppn) {
++            for (auto it = lines.begin(); it != lines.end(); ++it) {
++                if (it->first != k) continue;
++                // SE functional mapping is the oracle. Remaps cannot reuse old PPNs.
++                if (it->second != ppn) {
++                    lines.erase(it);
++                    return false;
++                }
++                lines.splice(lines.begin(), lines, it);
++                return true;
++            }
++            return false;
++        }
++        void fill(const Key &k, Addr ppn) {
++            if (!capacity || lookup(k,ppn)) return;
++            if (lines.size() >= capacity) lines.pop_back();
++            lines.emplace_front(k,ppn);
++        }
++        void evict(uint64_t asid) {
++            lines.remove_if([=](const Entry &e){ return e.first.first == asid; });
++        }
++    };
++    MMU &mmu;
++    Lru i, d, shared;
++    const bool flush;
++    const unsigned l2Cycles, walkCycles;
++    std::vector<Tick> freeAt;
++    std::map<uint64_t,uint64_t> generation;
++    using Pending = std::tuple<Key,Addr,uint64_t>;
++    std::map<Pending,Tick> pending;
++    statistics::Scalar itlbAccess,dtlbAccess,itlbMiss,dtlbMiss,stlbHit;
++    statistics::Scalar walks,coalesced,invalidations,staleReturns,queuedTicks;
++  public:
++    SeAsidTiming(MMU *parent, const ArmMMUParams &p)
++      : statistics::Group(parent,"seTlb"), mmu(*parent),
++        i(p.seITlbSize), d(p.seDTlbSize), shared(p.seL2TlbSize),
++        flush(p.seFlushOnSwap), l2Cycles(p.seL2Cycles), walkCycles(p.seWalkCycles),
++        freeAt(p.seWalkers,0),
++        ADD_STAT(itlbAccess,statistics::units::Count::get(),"SE I-TLB timing accesses"),
++        ADD_STAT(dtlbAccess,statistics::units::Count::get(),"SE D-TLB timing accesses"),
++        ADD_STAT(itlbMiss,statistics::units::Count::get(),"SE I-TLB misses"),
++        ADD_STAT(dtlbMiss,statistics::units::Count::get(),"SE D-TLB misses"),
++        ADD_STAT(stlbHit,statistics::units::Count::get(),"SE unified TLB hits"),
++        ADD_STAT(walks,statistics::units::Count::get(),"Abstract SE walks started"),
++        ADD_STAT(coalesced,statistics::units::Count::get(),"Requests joining pending walks"),
++        ADD_STAT(invalidations,statistics::units::Count::get(),"Outgoing ASID invalidations"),
++        ADD_STAT(staleReturns,statistics::units::Count::get(),"Invalidated fills suppressed"),
++        ADD_STAT(queuedTicks,statistics::units::Tick::get(),"Sum of walk queue waits in ticks")
++    {
++        fatal_if(!l2Cycles || !walkCycles || !p.seWalkers,"Invalid SE walk parameters");
++    }
++
++    void evict(uint64_t asid) {
++        if (!flush) return;
++        ++generation[asid];
++        i.evict(asid); d.evict(asid); shared.evict(asid);
++        invalidations++;
++    }
++    bool delay(const RequestPtr &req, Addr va, ThreadContext *tc,
++               BaseMMU::Translation *translation, BaseMMU::Mode mode) {
++        const bool fetch = mode == BaseMMU::Execute;
++        const Key key(tc->getProcessPtr()->pid(),va >> PageShift);
++        const Addr ppn = req->getPaddr() >> PageShift;
++        if (fetch) itlbAccess++; else dtlbAccess++;
++        if ((fetch? i:d).lookup(key,ppn)) return false;
++        if (fetch) itlbMiss++; else dtlbMiss++;
++        const uint64_t gen = generation[key.first];
++        const Pending tag(key,ppn,gen);
++        const Tick period = tc->getCpuPtr()->clockPeriod();
++        Tick done = curTick() + l2Cycles * period;
++        bool owner = false;
++        if (shared.lookup(key,ppn)) {
++            stlbHit++;
++        } else if (auto it = pending.find(tag); it != pending.end()) {
++            done = std::max(done,it->second);
++            coalesced++;
++        } else {
++            auto unit = std::min_element(freeAt.begin(),freeAt.end());
++            Tick start = std::max(*unit,done);
++            queuedTicks += start - done;
++            *unit = done = start + period * walkCycles;
++            pending[tag]=done;
++            owner=true;
++            walks++;
++        }
++        // Capture the original request, context and translation. Even a squashed
++        // operation must receive finish() so that its O3 LSQ request can retire.
++        auto callback = [this,key,ppn,gen,tag,fetch,owner,translation,req,tc,mode]() {
++            if (owner) pending.erase(tag);
++            if (generation[key.first] == gen) {
++                if (owner) shared.fill(key,ppn);
++                (fetch? i:d).fill(key,ppn);
++            } else {
++                staleReturns++;
++            }
++            translation->finish(NoFault,req,tc,mode);
++        };
++        mmu.schedule(new EventFunctionWrapper(callback,"ARM.SE.TLB",true),done);
++        return true;
++    }
++};
++} // namespace gem5::ArmISA
++#endif
+--- a/src/arch/arm/kvm/SConscript
++++ b/src/arch/arm/kvm/SConscript
+@@ -37,7 +37,7 @@
+ 
+ Import('*')
+ 
+-if env['CONF']['KVM_ISA'] != 'arm' or not env['CONF']['USE_ARM_ISA']:
++if not env['CONF']['USE_KVM'] or env['CONF']['KVM_ISA'] != 'arm' or not env['CONF']['USE_ARM_ISA']:
+     Return()
+ 
+ import platform
+--- a/src/python/embedded.hh
++++ b/src/python/embedded.hh
+@@ -41,7 +41,8 @@
+ #ifndef __PYTHON_EMBEDDED_HH__
+ #define __PYTHON_EMBEDDED_HH__
+ 
+-#include "pybind11/pybind11.h"
++#include <cstdint>
++namespace pybind11 { class object; }
+ 
+ #include <inttypes.h>
+ 
+--- a/src/SConscript
++++ b/src/SConscript
+@@ -701,7 +701,7 @@
+     envs['debug'].Append(CCFLAGS=['-g', '-O0'])
+     # opt and fast share the same cc flags
+     for target in ['opt', 'fast']:
+-        envs[target].Append(CCFLAGS=['-O3'])
++        envs[target].Append(CCFLAGS=['-O0', '-g0'])
+ else:
+     error('Unknown compiler, please fix compiler options')
+ 
+--- /dev/null
++++ b/build_opts/ARMLAB
+@@ -0,0 +1,5 @@
++BUILD_ISA=y
++USE_ARM_ISA=y
++RUBY=n
++USE_SYSTEMC=n
++USE_KVM=n

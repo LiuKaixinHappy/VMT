@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ARM O3 跨进程 VMT 的周期与收益</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f6f5;color:#173847;font:15px/1.65 system-ui,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}main{width:min(94%,1420px);margin:32px auto}h1{font-size:clamp(23px,3vw,36px);line-height:1.35;margin:5px 0 16px;letter-spacing:-.03em}header{font:600 13px system-ui;color:#156858;letter-spacing:.1em}p{margin:10px 0}article{overflow:auto;border:1px solid #cbded8;border-radius:12px;background:white;margin-top:18px;max-height:72vh}table{border-spacing:0;text-align:right;white-space:nowrap;width:100%;font-size:14px}td,th{border-bottom:1px solid #e0e9e7;padding:10px 12px}thead th{background:#123849;color:white;position:sticky;top:0;z-index:1}th:first-child{text-align:left}tbody th{max-width:290px;white-space:normal;overflow-wrap:anywhere}tr:nth-child(even){background:#f6f9f9}tbody tr:hover{background:#ebf5f1}td.win,td.lose,td.bad,td.same{font-weight:700}td.win{color:#006a50;background:#e2f3ed}td.lose,.problem,td.bad{background:#fcece6;color:#992f18}td.same{background:#e8eff3}a{color:#17645a;text-decoration-color:#9cbab3;text-underline-offset:3px}footer{font-size:13px;color:#465f6a}section{padding:14px 19px;background:white;border-radius:10px;margin:14px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}h2{font-size:17px;margin:0}nav{display:flex;flex-wrap:wrap;gap:16px}
+</style><main>
+<header>GEM5　/　ARM O3　/　单核 2 GHz　/　双执行槽</header>
+<h1>跨进程 VMT 的周期与收益</h1>
+<p><b>{{counts}}</b>。点击周期数可以查看对应的原始统计。</p>
+<nav><a href="summary.csv">每个负载一行</a><a href="pairs.csv">分档对比</a><a href="processes.csv">进程退出</a><a href="runs.csv">单次运行</a><a href="settings.json">仿真配置</a><a href="errors.csv">异常</a></nav>
+<article><table><thead><tr><th>负载</th><th>进程 N</th><th>SMT2 参考</th><th>FIFO 基线 N</th><th>VMT N</th><th>节省周期</th><th>加速比</th><th>吞吐变化</th><th>时间节省</th><th>主动换出</th></tr></thead><tbody>{{rows}}</tbody></table></article>
+{{errors}}
+<section><h2>如何读这张表</h2>
+<p>前三列周期均取自整核运行至最后一个进程退出时的 <code>system.cpu.numCycles</code>。普通 SMT2 仅执行前两个进程，单独给出供参考。同一行的 FIFO 和 VMT 执行完全相同的 N 个进程。FIFO 等进程退出后补位，VMT 允许在长延迟读取阻塞时换出。</p>
+<p>加速比 = FIFO 周期 ÷ VMT 周期。吞吐变化 = 加速比 − 1。时间节省 = 1 − VMT 周期 ÷ FIFO 周期。负值表示回退。N 增加时总工作量也增加。</p></section>
+<footer>gem5 SE，AArch64。L1I 和 L1D 各 32 KiB，L2 256 KiB，内存 50 ns。VMT 阈值 32 周期，ASID 交接 2 周期，寄存器搬运经过共享 L1D。每一行是单独一次模拟结果。</footer>
+</main></html>

@@ -1,0 +1,55 @@
+--- a/src/arch/arm/mmu.cc
++++ b/src/arch/arm/mmu.cc
+@@ -356,6 +356,10 @@
+         return std::make_shared<GenericPageTableFault>(vaddr_tainted);
+     } else {
+         req->setPaddr(pte->paddr + p->pTable->pageOffset(vaddr));
++        if (vaddr == 0x40000000 && mode == Write) {
++            inform("LAB_MAP tid=%d pid=%d va=%#x pa=%#x", tc->threadId(),
++                p->pid(), vaddr, req->getPaddr());
++        }
+ 
+         if (pte->flags & EmulationPageTable::Uncacheable)
+             req->setFlags(Request::UNCACHEABLE);
+--- a/src/arch/arm/kvm/SConscript
++++ b/src/arch/arm/kvm/SConscript
+@@ -37,7 +37,7 @@
+ 
+ Import('*')
+ 
+-if env['CONF']['KVM_ISA'] != 'arm' or not env['CONF']['USE_ARM_ISA']:
++if not env['CONF']['USE_KVM'] or env['CONF']['KVM_ISA'] != 'arm' or not env['CONF']['USE_ARM_ISA']:
+     Return()
+ 
+ import platform
+--- a/src/python/embedded.hh
++++ b/src/python/embedded.hh
+@@ -41,7 +41,8 @@
+ #ifndef __PYTHON_EMBEDDED_HH__
+ #define __PYTHON_EMBEDDED_HH__
+ 
+-#include "pybind11/pybind11.h"
++#include <cstdint>
++namespace pybind11 { class object; }
+ 
+ #include <inttypes.h>
+ 
+--- a/src/SConscript
++++ b/src/SConscript
+@@ -701,7 +701,7 @@
+     envs['debug'].Append(CCFLAGS=['-g', '-O0'])
+     # opt and fast share the same cc flags
+     for target in ['opt', 'fast']:
+-        envs[target].Append(CCFLAGS=['-O3'])
++        envs[target].Append(CCFLAGS=['-O0', '-g0'])
+ else:
+     error('Unknown compiler, please fix compiler options')
+ 
+--- /dev/null
++++ b/build_opts/ARMLAB
+@@ -0,0 +1,5 @@
++BUILD_ISA=y
++USE_ARM_ISA=y
++RUBY=n
++USE_SYSTEMC=n
++USE_KVM=n
