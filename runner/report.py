@@ -1,8 +1,14 @@
 """Cycle-based output. Failures stay visible but never yield a speedup."""
 from __future__ import annotations
+import argparse
 import csv
-from html import escape
+import json
 from pathlib import Path
+
+if __package__:
+    from .report_html import render, show
+else:
+    from report_html import render, show
 
 
 def write_rows(path, fields, rows):
@@ -34,11 +40,7 @@ def compare(row, n):
     return r
 
 
-def show(x):
-    return f"{x:,}" if x is not None else "—"
-
-
-def report(dest: Path, results: list, sizes: list):
+def report(dest: Path, results: list, sizes: list, *, descriptions=None):
     runs, processes, summary, pairs, errors = [], [], [], [], []
     columns = ["workload","smt2_cycles"]
     metrics = ["fifo_cycles","vmt_cycles","speedup","throughput_gain_pct","time_saved_pct","switches"]
@@ -74,36 +76,50 @@ def report(dest: Path, results: list, sizes: list):
     write_rows(dest/"processes.csv",["workload","tag","index","pid","program","insts","exit_tick","swaps",
                                      "running_slot_cycles","elf_sha256","stdout_sha256","stderr_sha256","raw"],processes)
     write_rows(dest/"errors.csv",["workload","run","message","raw"],errors)
-    render(dest, pairs, errors)
+    render(dest, pairs, errors, results, descriptions or {})
     print(f"\n{len(runs)} validated simulations, {len(processes)} process exits, "
           f"{len(pairs)} planned pairs, {len(errors)} errors. See report.html and summary.csv.")
 
 
-def render(dest, pairs, errors):
-    lines = []
-    for p in pairs:
-        n = p["n"]
-        cls = "bad" if p["error"] else ("win" if p["saved_cycles"]>0 else "lose" if p["saved_cycles"]<0 else "same")
-        def stat(tag,value):
-            if value is None:
-                return "—"
-            return f'<a href="{p["raw"]}/{tag}/stats.txt">{show(value)}</a>'
-        def percent(field):
-            return "—" if p[field] is None else f'{p[field]:+.3f}%'
-        rate = "未通过" if p["error"] else f'{p["speedup"]:.5f}×'
-        lines.append(f"""<tr><th>{escape(p['workload'])}</th><td>{n}</td>
-          <td>{stat('smt2',p['smt2_cycles'])}</td><td>{stat(f'fifo{n}',p['fifo_cycles'])}</td>
-          <td>{stat(f'vmt{n}',p['vmt_cycles'])}</td><td>{show(p['saved_cycles'])}</td>
-          <td class="{cls}">{rate}</td><td>{percent('throughput_gain_pct')}</td>
-          <td>{percent('time_saved_pct')}</td><td>{show(p['switches'])}</td></tr>""")
-    template = Path(__file__).with_name("report.html.in").read_text(encoding="utf-8")
-    problems = ""
-    if errors:
-        problems = '<section class="problem"><h2>有未通过的运行</h2>' + "".join(
-            f'<p>{escape(e["workload"])}  {escape(e["run"])}</p><pre>{escape(e["message"])}</pre>'
-            for e in errors) + '</section>'
-    valid = [p for p in pairs if not p["error"]]
-    counts = f'{len(valid)} 组有效，{sum(p["saved_cycles"]>0 for p in valid)} 组加速，' \
-             f'{sum(p["saved_cycles"]==0 for p in valid)} 组持平，{sum(p["saved_cycles"]<0 for p in valid)} 组回退'
-    page = template.replace("{{counts}}",counts).replace("{{rows}}","".join(lines)).replace("{{errors}}",problems)
-    (dest/"report.html").write_text(page,encoding="utf-8")
+def legacy_descriptions(results):
+    """Only annotate pre-description reports whose actual ELF queues match the suite."""
+    path = Path(__file__).resolve().parents[1] / "workloads" / "batches.json"
+    if not path.is_file():
+        return {}
+    suite = json.loads(path.read_text(encoding="utf-8"))
+    notes = {}
+    for row in results:
+        name = row["workload"]
+        if name not in suite.get("descriptions", {}):
+            continue
+        jobs = suite["workloads"][name]
+        if not all(isinstance(j, str) for j in jobs):
+            continue
+        expected = [(j, suite.get("checks", {}).get(j, {}).get("sha256")) for j in jobs]
+        actual = [[(p["program"], p["elf_sha256"]) for p in run["processes"]]
+                  for run in row["runs"].values()]
+        if actual and all(queue and queue == expected[:len(queue)] for queue in actual):
+            notes[name] = suite["descriptions"][name]
+    return notes
+
+
+def refresh(dest: Path):
+    """Rebuild just report.html from a saved run. No simulation or CSV writes."""
+    data = json.loads((dest / "results.json").read_text(encoding="utf-8"))
+    results, sizes = data["results"], data["settings"]["sizes"]
+    notes = data["descriptions"] if "descriptions" in data else legacy_descriptions(results)
+    pairs = [compare(row, n) for row in results for n in sizes]
+    errors = [{"workload":row["workload"], "run":tag, "message":message}
+              for row in results for tag, message in row["errors"].items()]
+    render(dest, pairs, errors, results, notes)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=refresh.__doc__)
+    parser.add_argument("directory", type=Path, help="result directory containing results.json")
+    directory = parser.parse_args().directory
+    try:
+        refresh(directory)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    print(f"Updated {directory / 'report.html'}")

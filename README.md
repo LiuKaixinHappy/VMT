@@ -25,7 +25,13 @@ cd VMT
 
 ## 读结果
 
-终端首部会打印新目录 `results/<UTC 时间>-<随机串>/`。打开其中的 **`report.html`**，可以点每个周期数跳到原始 `stats.txt`。也可以直接读 **`summary.csv`**，每个负载一行。每次运行都会创建新目录。
+终端首部会打印新目录 `results/<UTC 时间>-<随机串>/`。打开其中的 **`report.html`**，悬停或用 Tab 聚焦可查看数值含义和本行算式。点表头跳到页尾的字段说明，点负载名看程序顺序，点总周期看原始 `stats.txt`。页尾还用本次实测值演算吞吐变化和时间节省。**`summary.csv`** 将每个负载的各档结果放在同一行。
+
+`run.sh` 通过 [report.py](runner/report.py) 自动生成报告。[report_html.py](runner/report_html.py) 定义字段说明和算式，[HTML 模板](runner/report.html.in) 控制页面布局。已有结果可以单独更新 HTML。将下面的路径换成含 `results.json` 的结果目录，命令只替换该目录的 `report.html`，保留 CSV 和原始统计，无需启动 Docker 或重跑 gem5。
+
+```bash
+python3 -B runner/report.py "results/your-run-directory"
+```
 
 | 指标 | 计算方法 |
 |---|---|
@@ -76,9 +82,14 @@ cd VMT
       {"elf": "bin/a", "args": ["--count", "32"], "cwd": "."},
       {"elf": "bin/b", "stdin": "input.txt"}
     ]
+  },
+  "descriptions": {
+    "mixed": "交替运行带计数参数的 a 和从标准输入读取文件的 b。"
   }
 }
 ```
+
+可选的 `descriptions` 将负载名映射到一段说明。脚本将说明写入 `results.json`，以后重建报告仍会使用当时的文字。省略说明时，报告会按实际程序名展示队列顺序。
 
 每一组可列 1 到 8 个条目，按顺序循环补足或截断到 N。例如 `mixed` 的 4 进程队列为 A、B、A、B。可直接写满 8 个条目控制每个位置。`elf`、`cwd`、`stdin` 都相对负载根目录，默认工作目录为根目录。`args` 不含程序本身。可选检查字段为 `sha256`、`expected_insts` 和 `expected_stdout`，标准输出需包含实际换行。
 

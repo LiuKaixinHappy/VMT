@@ -14,7 +14,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from workloads import require, digest, resolve
+from workloads import require, digest, load_suite
 from validate import audit, matched
 from report import report
 
@@ -100,7 +100,7 @@ def run(opt):
     opt.sizes = [int(n) for n in opt.sizes.split(',')]
     opt.inputs, opt.output = opt.inputs.resolve(), opt.output.resolve()
     require(not any(opt.output.iterdir()), "choose an empty output directory")
-    plan = resolve(opt.inputs, max(opt.sizes))
+    plan, descriptions = load_suite(opt.inputs, max(opt.sizes))
     print(f"Loaded {len(plan)} workloads, N={opt.sizes}, each using 1 ArmO3CPU / 2 slots.")
     raw = opt.output / "raw"
     raw.mkdir()
@@ -117,8 +117,8 @@ def run(opt):
             for future in as_completed(futures):
                 indexed[futures[future]] = future.result()
         rows = [indexed[k] for k in sorted(indexed)]
-    write_json(opt.output/"results.json", dict(settings=meta, results=rows))
-    report(opt.output, rows, opt.sizes)
+    write_json(opt.output/"results.json", dict(settings=meta, results=rows, descriptions=descriptions))
+    report(opt.output, rows, opt.sizes, descriptions=descriptions)
     return 1 if any(r["errors"] for r in rows) else 0
 
 

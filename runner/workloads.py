@@ -78,15 +78,23 @@ def discover(root):
     return files, {}
 
 
-def resolve(root: Path, maximum: int):
+def load_suite(root: Path, maximum: int):
+    """Return the process queues and optional report descriptions separately."""
     root = root.resolve()
     manifest = root / "batches.json"
+    descriptions = {}
     if manifest.exists():
         cfg = read_json(within(root, "batches.json"))
-        require(isinstance(cfg, dict) and set(cfg) <= {"workloads", "checks"}, "invalid batches.json schema")
+        require(isinstance(cfg, dict) and set(cfg) <= {"workloads", "checks", "descriptions"},
+                "invalid batches.json schema")
         workloads, checks = cfg.get("workloads"), cfg.get("checks", {})
         require(isinstance(workloads, dict) and workloads and isinstance(checks, dict),
                 "batches.json needs a nonempty 'workloads' mapping")
+        descriptions = cfg.get("descriptions", {})
+        require(isinstance(descriptions, dict) and all(
+            name in workloads and isinstance(note, str) and note.strip() and "\0" not in note
+            for name, note in descriptions.items()),
+            "descriptions must map existing workload names to nonempty text")
     else:
         workloads, checks = discover(root)
     hashes, result = {}, {}
@@ -128,4 +136,8 @@ def resolve(root: Path, maximum: int):
             pattern.append(row)
         # The first two entries are also the un-gated SMT2 reference.
         result[name] = [pattern[i % len(pattern)] for i in range(maximum)]
-    return result
+    return result, descriptions
+
+
+def resolve(root: Path, maximum: int):
+    return load_suite(root, maximum)[0]

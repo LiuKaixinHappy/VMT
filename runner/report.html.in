@@ -1,17 +1,196 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ARM O3 跨进程 VMT 的周期与收益</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f2f6f5;color:#173847;font:15px/1.65 system-ui,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}main{width:min(94%,1420px);margin:32px auto}h1{font-size:clamp(23px,3vw,36px);line-height:1.35;margin:5px 0 16px;letter-spacing:-.03em}header{font:600 13px system-ui;color:#156858;letter-spacing:.1em}p{margin:10px 0}article{overflow:auto;border:1px solid #cbded8;border-radius:12px;background:white;margin-top:18px;max-height:72vh}table{border-spacing:0;text-align:right;white-space:nowrap;width:100%;font-size:14px}td,th{border-bottom:1px solid #e0e9e7;padding:10px 12px}thead th{background:#123849;color:white;position:sticky;top:0;z-index:1}th:first-child{text-align:left}tbody th{max-width:290px;white-space:normal;overflow-wrap:anywhere}tr:nth-child(even){background:#f6f9f9}tbody tr:hover{background:#ebf5f1}td.win,td.lose,td.bad,td.same{font-weight:700}td.win{color:#006a50;background:#e2f3ed}td.lose,.problem,td.bad{background:#fcece6;color:#992f18}td.same{background:#e8eff3}a{color:#17645a;text-decoration-color:#9cbab3;text-underline-offset:3px}footer{font-size:13px;color:#465f6a}section{padding:14px 19px;background:white;border-radius:10px;margin:14px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}h2{font-size:17px;margin:0}nav{display:flex;flex-wrap:wrap;gap:16px}
-</style><main>
-<header>GEM5　/　ARM O3　/　单核 2 GHz　/　双执行槽</header>
+*{box-sizing:border-box}
+:root{--ink:#153848;--sub:#49616e;--line:#d9e5e4;--leaf:#076754;--warm:#993619}
+body{margin:0;background:#f2f6f5;color:var(--ink);font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(94%,1420px);margin:32px auto 44px}
+header{font-weight:650;font-size:13px;color:var(--leaf);letter-spacing:.09em}
+h1{font-size:clamp(23px,3vw,36px);line-height:1.3;margin:5px 0 12px;letter-spacing:-.03em}
+h2,h3,p,dl,dd{margin:0}
+h2{font-size:19px;line-height:1.4}h3{font-size:16px}
+a{color:#17645a;text-decoration-color:#9cbab3;text-underline-offset:3px}
+a:hover{text-decoration-color:currentColor}
+a:focus-visible,[tabindex]:focus-visible{outline:3px solid #e09e26;outline-offset:-2px;border-radius:3px}
+code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.91em;overflow-wrap:anywhere}
+p+nav,nav+p{margin-top:12px}
+nav{display:flex;gap:6px 18px;flex-wrap:wrap;align-items:center;font-size:14px}
+nav .jump{font-weight:650}
+nav .jump:last-of-type{margin-right:6px}
+.quick{border-left:3px solid #2c8977;padding-left:12px}
+.hint{color:var(--sub);font-size:13px;margin:9px 0}
+.scroll{overflow:auto;border:1px solid #cbded8;border-radius:12px;background:#fff;max-height:76vh;scroll-padding-top:70px}
+table{border-spacing:0;text-align:right;white-space:nowrap;width:100%;font-size:14px}
+th,td{border-bottom:1px solid #e0e9e7;padding:9px 12px}
+tr:last-child>*{border-bottom:0}
+thead th{background:#123849;position:sticky;top:0;z-index:2;font-weight:650}
+thead a{display:block;color:#fff;text-decoration:none}
+thead a:hover{text-decoration:underline}
+thead small{display:block;color:#c2dedb;font-size:12px;font-weight:500}
+th:first-child{text-align:left;position:sticky;left:0}
+thead th:first-child{z-index:3}
+tbody th{background:#fff;max-width:240px;white-space:normal;overflow-wrap:anywhere;z-index:1}
+tbody th a{color:var(--ink);text-decoration-style:dotted}
+tbody tr:nth-child(even),tbody tr:nth-child(even) th{background:#f6f9f9}
+tbody tr:hover,tbody tr:hover th,tbody tr:target,tbody tr:target th{background:#e9f5f1}
+tbody tr:target>*{box-shadow:inset 0 1px #418978,inset 0 -1px #418978}
+td[tabindex]{cursor:help}
+td.win,td.lose,td.bad,td.same{font-weight:700}
+.win{--tone:#00664c;--tint:#e3f5ee}
+.lose,.bad{--tone:var(--warm);--tint:#fcece6}
+.same{--tone:#395665;--tint:#e8eff3}
+td:is(.win,.lose,.bad,.same),.example h3 span{color:var(--tone);background:var(--tint)}
+section{padding:21px 24px;background:#fff;border:1px solid var(--line);border-radius:12px;margin:18px 0;scroll-margin-top:12px}
+.problem{background:#fff0ea;color:var(--warm)}
+.problem p{margin-top:12px;font-weight:650}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.section-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.section-title a{font-size:13px}
+section p{margin-top:7px}
+.guide,.loads,.examples{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 30px;margin-top:14px}
+.guide>div,.loads>div{display:grid;grid-template-columns:minmax(158px,26%) minmax(0,1fr);column-gap:12px;border-top:1px solid var(--line);padding:14px 0;scroll-margin-top:15px;align-items:start;overflow-wrap:anywhere}
+.guide dt,.loads dt{font-weight:700}
+.guide dt code{display:block;font-size:12px;color:var(--sub);font-weight:400}
+.guide dd,.loads dd,.examples p,.usage{font-size:14px;line-height:1.7}
+.guide>div:target,.loads>div:target{background:#edf8f4;outline:7px solid #edf8f4}
+.loads>div{grid-template-columns:98px minmax(0,1fr)}
+.loads p{margin:0 0 2px}
+.loads span{color:var(--sub);font-size:13px}
+.usage{background:#f3f7f7;padding:12px 16px;border-radius:8px;overflow-wrap:anywhere}
+.usage p:first-child{margin:0}
+.examples{gap:14px}
+.example{background:#fbfdfc;border:1px solid var(--line);border-radius:9px;padding:14px 16px}
+.example:only-child{grid-column:1/-1}
+.example h3{display:flex;gap:10px;align-items:center;overflow-wrap:anywhere}
+.example h3 span{font-weight:650;font-size:13px;border-radius:4px;padding:1px 7px;white-space:nowrap}
+.example dl{display:grid;grid-template-columns:auto 1fr;column-gap:12px;row-gap:6px;margin:12px 0;font-size:14px}
+.example dd{text-align:right;overflow-wrap:anywhere}
+.example dt{color:var(--sub)}
+.example strong{color:var(--tone)}
+.example p{padding-top:10px;border-top:1px solid var(--line)}
+footer{color:var(--sub);font-size:13px}footer p+p{margin-top:5px}
+#tip{position:fixed;z-index:10;pointer-events:none;width:max-content;max-width:min(365px,calc(100vw - 24px));background:#102f3d;color:white;box-shadow:0 5px 20px #102f3d30;border-radius:9px;font-size:14px;line-height:1.6;padding:12px 15px;overflow-wrap:anywhere}
+#tip b{display:block;color:#a4e5d4;margin-bottom:3px}
+#tip span{white-space:pre-line}
+@media(max-width:1080px){.guide,.loads,.examples{grid-template-columns:1fr}.guide>div{grid-template-columns:174px minmax(0,1fr)}}
+@media(max-width:640px){
+  main{width:94%;margin-top:18px}body{font-size:14px}
+  section{padding:16px 14px}.guide>div,.loads>div{display:block;padding:11px 0}
+  .guide dt,.loads dt{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin-bottom:3px}
+  th,td{padding:8px 9px}tbody th{max-width:114px}
+  tbody th::after{content:attr(data-count);display:block;font-weight:400;color:var(--sub);font-size:11px}
+  .example{padding:12px}.example dl{font-size:13px}.usage{padding:10px}
+}
+@media print{
+  @page{size:landscape;margin:12mm}
+  body{background:white;font-size:11px}main{width:100%;margin:0}
+  nav,.hint,.section-title a,#tip{display:none}
+  .scroll{max-height:none;overflow:visible}table{font-size:10px}
+  thead th,th:first-child{position:static}th,td{padding:5px 7px}
+  thead a,thead small,a{color:var(--ink);text-decoration:none}
+  .guide>div,.loads>div,.example,tr{break-inside:avoid}section{padding:12px}
+}
+</style>
+</head>
+<body>
+<main id="top">
+<header>gem5　/　ARM O3　/　单核 2 GHz　/　双执行槽</header>
 <h1>跨进程 VMT 的周期与收益</h1>
-<p><b>{{counts}}</b>。点击周期数可以查看对应的原始统计。</p>
-<nav><a href="summary.csv">每个负载一行</a><a href="pairs.csv">分档对比</a><a href="processes.csv">进程退出</a><a href="runs.csv">单次运行</a><a href="settings.json">仿真配置</a><a href="errors.csv">异常</a></nav>
-<article><table><thead><tr><th>负载</th><th>进程 N</th><th>SMT2 参考</th><th>FIFO 基线 N</th><th>VMT N</th><th>节省周期</th><th>加速比</th><th>吞吐变化</th><th>时间节省</th><th>主动换出</th></tr></thead><tbody>{{rows}}</tbody></table></article>
+<p class="quick"><strong>{{counts}}。</strong>每行对比同一批 N 个进程的 FIFO 与 VMT 总周期。SMT2 只跑前两个进程，单列作参考。</p>
+<nav aria-label="报告导读">
+<a class="jump" href="#guide">表头与数值说明 ↓</a>
+<a class="jump" href="#examples">实测算例 ↓</a>
+<a class="jump" href="#loads">负载说明 ↓</a>
+<a href="summary.csv">每个负载一行</a>
+<a href="pairs.csv">分档对比</a>
+<a href="processes.csv">进程退出</a>
+<a href="runs.csv">单次运行</a>
+<a href="settings.json">仿真配置</a>
+<a href="errors.csv">异常</a>
+</nav>
+<p class="hint">悬停或用 Tab 聚焦查看解释。点表头看定义，点负载名看任务顺序，点总周期看原始统计。窄屏可横向滑动，轻触收益数值可看算式。</p>
+<div class="scroll" tabindex="0" role="region" aria-label="可滚动的周期对照表">
+<table aria-label="各负载按进程数对比 FIFO 和 VMT">
+<thead><tr>{{headings}}</tr></thead>
+<tbody>{{rows}}</tbody>
+</table>
+</div>
 {{errors}}
-<section><h2>如何读这张表</h2>
-<p>前三列周期均取自整核运行至最后一个进程退出时的 <code>system.cpu.numCycles</code>。普通 SMT2 仅执行前两个进程，单独给出供参考。同一行的 FIFO 和 VMT 执行完全相同的 N 个进程。FIFO 等进程退出后补位，VMT 允许在长延迟读取阻塞时换出。</p>
-<p>加速比 = FIFO 周期 ÷ VMT 周期。吞吐变化 = 加速比 − 1。时间节省 = 1 − VMT 周期 ÷ FIFO 周期。负值表示回退。N 增加时总工作量也增加。</p></section>
-<footer>gem5 SE，AArch64。L1I 和 L1D 各 32 KiB，L2 256 KiB，内存 50 ns。VMT 阈值 32 周期，ASID 交接 2 周期，寄存器搬运经过共享 L1D。每一行是单独一次模拟结果。</footer>
-</main></html>
+<section id="guide">
+<div class="section-title"><h2>表头与数值说明</h2><a href="#top">回到结果表 ↑</a></div>
+<p>三个总周期值都来自各自仿真的 <code>system.cpu.numCycles</code>。从启动到最后一个进程退出，两个槽同时经历的周期只计一次。在 2 GHz 下，每周期为 0.5 ns。</p>
+<dl class="guide">{{glossary}}</dl>
+<div class="usage">
+<p><b>颜色与符号</b>　绿色表示加速，灰蓝表示持平，橙红表示回退或校验失败。逗号是千位分隔符，× 表示倍数。节省周期和两列百分比为正表示受益，为负表示变慢。0 是实测零值，— 表示缺少有效结果。</p>
+<p><b>精度与校验</b>　分类依据整周期差。加速比显示 5 位小数，百分比显示 3 位小数。两次运行的进程、输出或指令数不一致时，该配对标为“未通过”，不计算收益。SMT2 单独校验。</p>
+<p><b>对应数据</b>　字段名来自 <a href="pairs.csv">pairs.csv</a>。在 <a href="summary.csv">summary.csv</a> 中，后缀 <code>_4</code> 和 <code>_8</code> 分别对应 4、8 进程。对比收益时请在同一行内比较，跨行的任务总量可能不同。</p>
+</div>
+</section>
+<section id="examples">
+<div class="section-title"><h2>用本次结果算一遍</h2><a href="#top">回到结果表 ↑</a></div>
+<p>吞吐变化用 VMT 周期作分母，时间节省用 FIFO 周期作分母。同样的周期差，换算出的两个百分比通常不同。</p>
+<div class="examples">{{examples}}</div>
+</section>
+<section id="loads">
+<div class="section-title"><h2>负载名称与程序顺序</h2><a href="#top">回到结果表 ↑</a></div>
+<p>箭头表示进程进入队列的顺序。每个位置都对应一个独立进程，同一程序可以出现多次。执行期间，两个槽可同时推进两个进程。</p>
+<dl class="loads">{{workloads}}</dl>
+</section>
+<footer>
+<p>gem5 SE · AArch64 · L1I 和 L1D 各 32 KiB · L2 256 KiB · 内存延迟 50 ns · VMT 触发阈值 32 周期 · ASID 交接 2 周期 · 寄存器搬运经过共享 L1D。</p>
+<p>由 <code>run.sh</code> 调用 <code>runner/report.py</code> 自动生成。每一行是一组 FIFO 和 VMT 仿真的配对结果。完整记录见 <a href="results.json">results.json</a>。</p>
+</footer>
+</main>
+<div id="tip" role="tooltip" hidden><b></b><span></span></div>
+<script>
+(() => {
+  const table = document.querySelector('table');
+  const tip = document.querySelector('#tip');
+  const columns = Array.from(table.tHead.rows[0].cells, th => th.querySelector('a').firstChild.textContent);
+  let current = null;
+  const hide = () => { current = null; tip.hidden = true; };
+  function show(cell) {
+    if (current === cell) return;
+    current = cell;
+    const row = cell.parentElement;
+    const label = columns[cell.cellIndex];
+    tip.querySelector('b').textContent = cell.closest('thead') ? label :
+      row.cells[0].textContent + ' · ' + row.cells[1].textContent + ' 进程 · ' + label;
+    tip.querySelector('span').textContent = cell.dataset.note;
+    tip.hidden = false;
+    const box = cell.getBoundingClientRect(), gap = 10;
+    const left = Math.max(gap, Math.min(box.left + (box.width - tip.offsetWidth) / 2,
+                                        innerWidth - tip.offsetWidth - gap));
+    const top = box.bottom + tip.offsetHeight + gap < innerHeight ?
+      box.bottom + 7 : box.top - tip.offsetHeight - 7;
+    tip.style.left = left + 'px';
+    tip.style.top = Math.max(gap, top) + 'px';
+  }
+  for (const cell of table.querySelectorAll('[title]')) {
+    const focus = cell.querySelector('a') || cell;
+    cell.dataset.note = cell.title;
+    focus.setAttribute('aria-description', cell.title);
+    cell.removeAttribute('title');
+    cell.addEventListener('pointermove', event => {
+      if (event.pointerType !== 'touch') show(cell);
+    });
+    cell.addEventListener('pointerleave', () => { if (current === cell) hide(); });
+    // Focus can first scroll the table into view. Position the tip after that scroll.
+    cell.addEventListener('focusin', () => requestAnimationFrame(() => {
+      if (cell.contains(document.activeElement)) show(cell);
+    }));
+    cell.addEventListener('focusout', hide);
+    if (cell.tabIndex === 0) cell.addEventListener('click', () => show(cell));
+  }
+  document.addEventListener('pointerdown', e => { if (!table.contains(e.target)) hide(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
+  document.addEventListener('scroll', hide, true);
+  window.addEventListener('resize', hide);
+})();
+</script>
+</body>
+</html>
