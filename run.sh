@@ -3,10 +3,12 @@
 set -euo pipefail
 usage() {
     cat <<'USAGE'
-Usage: ./run.sh WORKLOAD_DIR [4|8|4,8|4 8]
+Usage: ./run.sh WORKLOAD_DIR [4|8|4,8|4 8] [--roi]
        ./run.sh workloads            # bundled suite, both batch sizes
        ./run.sh /path/to/my-elfs 4   # SMT2 reference + FIFO4 + VMT4
        ./run.sh workloads 4 8        # both matched comparisons
+       ./run.sh tests/roi 4 8 --roi  # 0xff410110 to 0xff400110, no exit required
+--roi=reset-dump reverses the two markers. Default without --roi: Linux exit(0).
 4 and 8 count logical processes on one two-slot ARM O3 core.
 Input: batches.json or a directory of static Linux AArch64 ELF programs.
 Outputs: summary.csv, pairs.csv, runs.csv, processes.csv, report.html and raw/.
@@ -15,6 +17,24 @@ USAGE
 }
 fail() { printf 'run.sh: %s\n' "$*" >&2; exit 2; }
 if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then usage; exit 0; fi
+roi="${VMT_ROI:-0}"
+positional=()
+for arg in "$@"; do
+    case "$arg" in
+        --roi|--roi=dump-reset) roi=1 ;;
+        --roi=reset-dump) roi=reset-dump ;;
+        --roi=*) fail "Expected --roi or --roi=reset-dump" ;;
+        *) positional+=("$arg") ;;
+    esac
+done
+case "$roi" in
+    0) start=0 ;;
+    1|dump-reset) start=0xff410110 ;;
+    reset-dump) start=0xff400110 ;;
+    *) fail "VMT_ROI must be 0, 1, dump-reset or reset-dump" ;;
+esac
+[[ ${#positional[@]} -gt 0 ]] || fail "Specify a workload directory"
+set -- "${positional[@]}"
 [[ -d "$1" ]] || fail "workload directory not found: $1"
 root="$(cd "$(dirname "$0")" && pwd -P)"
 inputs="$(cd -- "$1" && pwd -P)"
@@ -37,6 +57,9 @@ make_output() {
     printf 'Results: %s\n' "$out"
 }
 options=(--sizes "$sizes" --workers "$workers" --max-ticks "$ticks" --timeout "$timeout_s")
+if [[ "$start" != 0 ]]; then
+    options+=(--roi-start "$start")
+fi
 if [[ -n "${VMT_GEM5:-}" ]]; then
     [[ -f "$VMT_GEM5" && -x "$VMT_GEM5" ]] || fail 'VMT_GEM5 must point to a patched executable'
     command -v python3 >/dev/null || fail 'native mode needs Python 3.9+'

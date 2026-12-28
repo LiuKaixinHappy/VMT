@@ -13,6 +13,8 @@ def args():
     p.add_argument("jobs",nargs="?",help="comma-separated manifest keys for campaign.py")
     p.add_argument("--batch",type=Path,help="ordered private processes prepared by run.sh")
     p.add_argument("--max-ticks",type=int,default=50000000000)
+    p.add_argument("--roi-start",type=lambda word:int(word,0),default=0,
+                   choices=(0,0xff410110,0xff400110))
     p.add_argument("--mode",choices=["smt","fifo","vmt"],default="smt")
     p.add_argument("--rms",choices=["fixed","lanes","cache"],default="fixed")
     p.add_argument("--lanes",type=int,default=2)
@@ -55,6 +57,10 @@ s.cpu=ArmO3CPU(numThreads=n,numPhysIntRegs=320+42*x,numPhysFloatRegs=320,
                smtNumFetchingThreads=1,smtFetchPolicy="RoundRobin",
                smtCommitPolicy="RoundRobin",smtLSQPolicy="Partitioned",
                smtROBPolicy="Partitioned")
+if a.roi_start:
+    if not a.batch or not hasattr(s.cpu,"vmtRoiStart"):
+        raise RuntimeError("ROI requires --batch and the ROI-capable gem5 build. Rebuild custom images.")
+    s.cpu.vmtRoiStart=a.roi_start
 if a.mode!="smt":
     s.cpu.vmtSlots=2
     s.cpu.vmtMissCycles=0 if a.mode=="fifo" else a.miss
@@ -110,6 +116,21 @@ s.cpu.createThreads()
 root=Root(full_system=False,system=s)
 m5.instantiate()
 event=m5.simulate(a.max_ticks)
+if a.roi_start:
+    # One global reset at the common barrier. No process can execute its
+    # measured code while another one is still warming up.
+    if event.getCause()!="VMT ROI ready" or event.getCode():
+        raise RuntimeError(f"Missing ROI START before {event.getCause()} at tick {m5.curTick()}")
+    barrier=m5.curTick()
+    remaining=a.max_ticks-barrier
+    if remaining<=0:
+        raise RuntimeError("Tick budget reached at ROI start barrier")
+    print("ROI_BARRIER",barrier,flush=True)
+    m5.stats.reset()
+    event=m5.simulate(remaining)
 print("END",m5.curTick(),event.getCause(),event.getCode(),flush=True)
-if "last active thread context" not in event.getCause() or event.getCode():
+if a.roi_start:
+    if event.getCause()!="VMT ROI complete" or event.getCode():
+        raise RuntimeError(f"Missing ROI END before {event.getCause()} at tick {m5.curTick()}")
+elif "last active thread context" not in event.getCause() or event.getCode():
     raise RuntimeError("unexpected simulation termination")

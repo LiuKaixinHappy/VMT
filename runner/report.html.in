@@ -22,6 +22,7 @@ nav{display:flex;gap:6px 18px;flex-wrap:wrap;align-items:center;font-size:14px}
 nav .jump{font-weight:650}
 nav .jump:last-of-type{margin-right:6px}
 .quick{border-left:3px solid #2c8977;padding-left:12px}
+.roi{background:#e1f1ec;color:#15584c;padding:10px 14px;border-radius:7px;margin:12px 0;font-size:14px}
 .hint{color:var(--sub);font-size:13px;margin:9px 0}
 .scroll{overflow:auto;border:1px solid #cbded8;border-radius:12px;background:#fff;max-height:76vh;scroll-padding-top:70px}
 table{border-spacing:0;text-align:right;white-space:nowrap;width:100%;font-size:14px}
@@ -101,13 +102,14 @@ footer{color:var(--sub);font-size:13px}footer p+p{margin-top:5px}
 <header>gem5　/　ARM O3　/　单核 2 GHz　/　双执行槽</header>
 <h1>跨进程 VMT 的周期与收益</h1>
 <p class="quick"><strong>{{counts}}。</strong>每行对比同一批 N 个进程的 FIFO 与 VMT 总周期。SMT2 只跑前两个进程，单列作参考。</p>
+{{scope}}
 <nav aria-label="报告导读">
 <a class="jump" href="#guide">表头与数值说明 ↓</a>
 <a class="jump" href="#examples">实测算例 ↓</a>
 <a class="jump" href="#loads">负载说明 ↓</a>
 <a href="summary.csv">每个负载一行</a>
 <a href="pairs.csv">分档对比</a>
-<a href="processes.csv">进程退出</a>
+<a href="processes.csv">{{process_link}}</a>
 <a href="runs.csv">单次运行</a>
 <a href="settings.json">仿真配置</a>
 <a href="errors.csv">异常</a>
@@ -122,7 +124,7 @@ footer{color:var(--sub);font-size:13px}footer p+p{margin-top:5px}
 {{errors}}
 <section id="guide">
 <div class="section-title"><h2>表头与数值说明</h2><a href="#top">回到结果表 ↑</a></div>
-<p>三个总周期值都来自各自仿真的 <code>system.cpu.numCycles</code>。从启动到最后一个进程退出，两个槽同时经历的周期只计一次。在 2 GHz 下，每周期为 0.5 ns。</p>
+<p>三个总周期值都来自各自仿真的 <code>system.cpu.numCycles</code>。在 2 GHz 下，每周期为 0.5 ns。{{timing}}</p>
 <dl class="guide">{{glossary}}</dl>
 <div class="usage">
 <p><b>颜色与符号</b>　绿色表示加速，灰蓝表示持平，橙红表示回退或校验失败。逗号是千位分隔符，× 表示倍数。节省周期和两列百分比为正表示受益，为负表示变慢。0 是实测零值，— 表示缺少有效结果。</p>

@@ -1,12 +1,13 @@
 --- a/src/cpu/o3/BaseO3CPU.py
 +++ b/src/cpu/o3/BaseO3CPU.py
-@@ -71,6 +71,15 @@
+@@ -71,6 +71,16 @@
          return True
  
      activity = Param.Unsigned(0, "Initial count")
 +
 +    # SE-only: numThreads holds the logical process count, while vmtSlots
 +    # bounds live pipelines. Zero preserves the native O3 path.
++    vmtRoiStart = Param.UInt32(0, "AArch64 ROI start opcode, zero keeps normal m5 ops")
 +    vmtSlots = Param.Unsigned(0, "Physical slots, zero disables VMT")
 +    vmtMissCycles = Param.Unsigned(17, "Outstanding load age (0: exit only)")
 +    vmtSwitchCycles = Param.Unsigned(8, "State-transfer cycles after drain")
@@ -27,11 +28,12 @@
      smtIQThreshold = Param.Int(100, "SMT IQ Threshold Sharing Parameter")
 --- a/src/cpu/o3/SConscript
 +++ b/src/cpu/o3/SConscript
-@@ -53,6 +53,8 @@
+@@ -53,6 +53,9 @@
      Source('bac.cc')
      Source('commit.cc')
      Source('cpu.cc')
 +    Source('vmt.cc')
++    Source('vmt_roi.cc')
 +    Source('vmt_rms.cc')
      Source('decode.cc')
      Source('dyn_inst.cc')
@@ -73,11 +75,23 @@
              bool commit_success = commitHead(head_inst, num_committed);
  
              if (commit_success) {
-+                if (cpu->vmt.enabled())
++                if (cpu->vmt.enabled() || cpu->vmt.roiEnabled())
 +                    cpu->vmt.committed(head_inst);
                  ++num_committed;
                  cpu->commitStats[tid]
                      ->committedInstType[head_inst->opClass()]++;
+@@ -1247,7 +1267,10 @@
+         return false;
+     }
+ 
+-    updateComInstStats(head_inst);
++    // Instrumentation counts toward elapsed time, never toward ROI work.
++    if (!cpu->vmt.roiEnabled() ||
++        !cpu->vmt.isMarker(head_inst->staticInst))
++        updateComInstStats(head_inst);
+ 
+     DPRINTF(Commit,
+             "[tid:%i] [sn:%llu] Committing instruction with PC %s\n",
 --- a/src/cpu/o3/cpu.cc
 +++ b/src/cpu/o3/cpu.cc
 @@ -113,7 +113,8 @@
@@ -113,7 +127,7 @@
  
  //    activity = false;
  
-+    if (vmt.enabled())
++    if (vmt.enabled() || vmt.roiEnabled())
 +        vmt.tick();
 +
      //Tick each of the stages
@@ -137,7 +151,16 @@
      deactivateThread(tid);
      removeThread(tid);
  
-@@ -1412,11 +1432,11 @@
+@@ -1403,6 +1423,8 @@
+ void
+ CPU::addThreadToExitingList(ThreadID tid)
+ {
++    fatal_if(vmt.roiEnabled(),
++             "ROI T%u Linux exit before the expected ROI END marker", tid);
+     DPRINTF(O3CPU, "Thread %d is inserted to exitingThreads list\n", tid);
+ 
+     // the thread trying to exit can't be already halted
+@@ -1412,11 +1434,11 @@
      assert(exitingThreads.count(tid) == 0);
  
      // add the thread to exitingThreads list to mark that this thread is
@@ -152,7 +175,7 @@
  }
  
  bool
-@@ -1430,9 +1450,9 @@
+@@ -1430,9 +1452,9 @@
  {
      assert(exitingThreads.count(tid) == 1);
  
@@ -165,7 +188,7 @@
  
      // we schedule a threadExitEvent in the next cycle to properly clean
      // up the thread's states in the pipeline. threadExitEvent has lower
-@@ -1455,15 +1475,26 @@
+@@ -1455,15 +1477,26 @@
      auto it = exitingThreads.begin();
      while (it != exitingThreads.end()) {
          ThreadID thread_id = it->first;
@@ -268,7 +291,18 @@
              const auto& inst = fetchQueue[tid].front();
              toDecode->insts[toDecode->size++] = inst;
              DPRINTF(Fetch, "[tid:%i] [sn:%llu] Sending instruction to decode "
-@@ -1483,6 +1484,10 @@
+@@ -1244,6 +1245,10 @@
+             if (!(curMacroop || inRom)) {
+                 if (dec_ptr->instReady()) {
+                     staticInst = dec_ptr->decode(this_pc);
++                    // Do not change the shared ARM decoder cache. Only this O3
++                    // instance substitutes the exact, enabled marker words.
++                    if (cpu->vmt.roiEnabled() && cpu->vmt.isMarker(staticInst))
++                        staticInst = cpu->vmt.marker(staticInst);
+ 
+                     // Increment stat of fetched instructions.
+                     cpu->fetchStats[tid]->numInsts++;
+@@ -1483,6 +1488,10 @@
          high_pri = *pri_iter;
  
          assert(high_pri <= numThreads);
@@ -427,7 +461,7 @@
              if (robPolicy == SMTQueuePolicy::Partitioned) {
 --- /dev/null
 +++ b/src/cpu/o3/vmt.cc
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,397 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +// Long-latency load triggered, precise squash and replay for gem5 O3 SE.
 +#include "cpu/o3/vmt.hh"
@@ -510,8 +544,11 @@
 +                           uint64_t(p.commitToDecodeDelay),
 +                           uint64_t(p.commitToFetchDelay)})),
 +      robBudget(p.numROBEntries), lqBudget(p.LQEntries),
-+      sqBudget(p.SQEntries), stats(c, p.numThreads)
++      sqBudget(p.SQEntries),
++      roiStart(p.vmtRoiStart), stats(c, p.numThreads)
 +{
++    if (roiEnabled())
++        setupRoi();
 +    if (!enabled())
 +        return;
 +    fatal_if(FullSystem || slots > logical || logical > MaxThreads ||
@@ -593,6 +630,14 @@
 +void
 +VMT::committed(const DynInstPtr &inst)
 +{
++    if (roiEnabled()) {
++        if (isMarker(inst->staticInst)) {
++            commitMarker(inst);
++            return;
++        }
++        if (!roiLive || !enabled())
++            return;
++    }
 +    context[inst->threadNumber].needProgress = false;
 +    rms->committed(inst);
 +}
@@ -600,7 +645,8 @@
 +void
 +VMT::issueRms()
 +{
-+    rms->issue(cpu->iew.ldstQueue);
++    if (!roiEnabled() || roiLive)
++        rms->issue(cpu->iew.ldstQueue);
 +}
 +
 +bool
@@ -612,7 +658,8 @@
 +void
 +VMT::sent(const DynInstPtr &inst, const void *request)
 +{
-+    if (!missCycles || inst->isMicroop() || inst->isAtomic() ||
++    if ((roiEnabled() && !roiLive) ||
++        !missCycles || inst->isMicroop() || inst->isAtomic() ||
 +        inst->isDataPrefetch() || inst->isInstPrefetch() ||
 +        inst->isHtmCmd() || inst->strictlyOrdered() || inst->isSquashed())
 +        return;
@@ -647,7 +694,8 @@
 +bool
 +VMT::startSwap(const DynInstPtr &inst)
 +{
-+    if (!missCycles || !inst->isLoad() || inst->readyToCommit() ||
++    if ((roiEnabled() && !roiLive) ||
++        !missCycles || !inst->isLoad() || inst->readyToCommit() ||
 +        inst->isExecuted() || inst->isSquashed() || inst->getFault() != NoFault)
 +        return false;
 +    const ThreadID tid = inst->threadNumber;
@@ -772,7 +820,12 @@
 +void
 +VMT::tick()
 +{
-+    rms->initialize();
++    if (roiEnabled() && !roiLive)
++        roiTick();
++    if (!enabled())
++        return;
++    if (!roiEnabled() || roiLive)
++        rms->initialize();
 +    // With no oversubscription, preserve the stock O3 idle clock gating.
 +    // CPU::wakeCPU includes skipped idle cycles in numCycles. Neither
 +    // slot can be transferring or pending a replacement in this case.
@@ -808,7 +861,7 @@
 +} // namespace gem5
 --- /dev/null
 +++ b/src/cpu/o3/vmt.hh
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,142 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +// AArch64 SE experiment: precise squash/replay on a long-latency head load.
 +// The SE ThreadContexts hold functional context state, not execution rights.
@@ -824,6 +877,7 @@
 +#include "base/statistics.hh"
 +#include "base/types.hh"
 +#include "cpu/inst_seq.hh"
++#include "cpu/static_inst_fwd.hh"
 +#include "cpu/o3/dyn_inst_ptr.hh"
 +#include "cpu/o3/limits.hh"
 +
@@ -841,11 +895,15 @@
 +  public:
 +    VMT(CPU *cpu, const BaseO3CPUParams &params);
 +
++    bool roiEnabled() const { return roiStart != 0; }
++    bool isMarker(const StaticInstPtr &inst) const;
++    StaticInstPtr marker(const StaticInstPtr &inst) const;
 +    bool enabled() const { return slots != 0; }
 +    unsigned numSlots() const { return slots; }
 +    bool canRun(ThreadID tid) const
 +    {
-+        return !enabled() || context[tid].state == Running;
++        return (!enabled() && !roiEnabled()) ||
++               context[tid].state == Running;
 +    }
 +
 +    void tick();
@@ -873,7 +931,19 @@
 +    unsigned iqBudget = 0;
 +    uint64_t now = 0;
 +
-+    enum State { Ready, Running, Draining, Waiting, Reserved, Finished };
++    // No transfer while preparing the common starting state. The batch
++    // barrier also applies to standalone, two-thread O3 (vmtSlots == 0).
++    const uint32_t roiStart;
++    bool roiLive = false;
++    bool releasePending = false;
++    unsigned starts = 0;
++    unsigned ends = 0;
++    uint64_t lastStart = 0;
++    void setupRoi();
++    void roiTick();
++    void commitMarker(const DynInstPtr &inst);
++
++    enum State { Ready, Running, Draining, Waiting, Reserved, Parked, Finished };
 +    struct Context {
 +        State state = Ready;
 +        int slot = -1;
@@ -934,6 +1004,158 @@
 +} // namespace o3
 +} // namespace gem5
 +#endif
+--- /dev/null
++++ b/src/cpu/o3/vmt_roi.cc
+@@ -0,0 +1,149 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// Paired, in-band AArch64 markers for deterministic multi-process SE slices.
++#include "cpu/o3/vmt.hh"
++
++#include "arch/arm/insts/static_inst.hh"
++#include "base/logging.hh"
++#include "cpu/o3/cpu.hh"
++#include "cpu/o3/dyn_inst.hh"
++#include "sim/full_system.hh"
++#include "sim/sim_exit.hh"
++
++namespace gem5
++{
++namespace o3
++{
++
++namespace
++{
++
++constexpr uint32_t Dump = 0xff410110;
++constexpr uint32_t Reset = 0xff400110;
++
++// Substituted only in ROI mode, before rename. A plain Gem5Op64 would
++// consume x0/x1 as arguments, write x0 and affect global stats on *every*
++// process. Stop fetch at the marker, but let an older misprediction or
++// load replay squash it normally. Only successful retirement changes state.
++class RoiMarker final : public ArmISA::ArmStaticInst
++{
++  public:
++    explicit RoiMarker(ArmISA::ExtMachInst encoding)
++        : ArmStaticInst("vmt_roi", encoding, IntAluOp)
++    {
++        flags[IsPseudo] = true;
++        flags[IsNonSpeculative] = true;
++        flags[IsQuiesce] = true;
++        flags[IsSquashAfter] = true;
++        size(4);
++    }
++
++    Fault
++    execute(ExecContext *, trace::InstRecord *) const override
++    {
++        return NoFault;
++    }
++};
++
++} // anonymous namespace
++
++bool
++VMT::isMarker(const StaticInstPtr &inst) const
++{
++    if (!inst->isPseudo())
++        return false;
++    const ArmISA::ExtMachInst emi = inst->getEMI();
++    const uint32_t word = emi;
++    return emi.aarch64 && (word == Dump || word == Reset);
++}
++
++StaticInstPtr
++VMT::marker(const StaticInstPtr &inst) const
++{
++    return new RoiMarker(inst->getEMI());
++}
++
++void
++VMT::setupRoi()
++{
++    fatal_if(FullSystem || (roiStart != Dump && roiStart != Reset) ||
++             (enabled() ? slots != 2 : logical != 2) || logical > MaxThreads,
++             "ROI markers require two-slot AArch64 SE or a two-thread reference");
++    if (!enabled()) {
++        for (unsigned i = 0; i < logical; ++i)
++            context[i].state = Running;
++    }
++}
++
++void
++VMT::commitMarker(const DynInstPtr &inst)
++{
++    const ThreadID tid = inst->threadNumber;
++    const uint32_t word = inst->staticInst->getEMI();
++    const Addr pc = inst->pcState().instAddr();
++    const uint64_t insts = cpu->commitStats[tid]->numInsts.value();
++    fatal_if((word == roiStart) == roiLive,
++             "ROI T%u unexpected %s marker at PC %#x (expected %s)",
++             tid, word == roiStart ? "START" : "END", pc,
++             roiLive ? "END" : "START");
++    panic_if(context[tid].state != Running, "Non-running ROI T%u", tid);
++    // Fetch cannot have crossed this marker. The non-speculative
++    // instruction also waited for older stores to finish before executing.
++    panic_if(!cpu->rob.isEmpty(tid) || cpu->iew.instQueue.getCount(tid) ||
++             cpu->iew.ldstQueue.getCount(tid),
++             "ROI T%u has resources left at marker", tid);
++    if (enabled())
++        retire(tid);
++    context[tid].state = roiLive ? Finished : Parked;
++    inform("VMT_ROI %s tid=%u tick=%llu pc=%#x word=%#x insts=%llu",
++           roiLive ? "END" : "START", tid, curTick(), pc, word, insts);
++    if (!roiLive) {
++        ++starts;
++        lastStart = cpu->curCycle();
++    } else {
++        fatal_if(insts == 0, "ROI T%u empty region", tid);
++        if (++ends == logical)
++            exitSimLoop("VMT ROI complete");
++    }
++}
++
++void
++VMT::roiTick()
++{
++    // No scheduler for bare SMT2, so keep the core clocked while both
++    // fetch streams are paused at the common boundary.
++    cpu->activityThisCycle();
++    if (starts != logical)
++        return;
++
++    if (!releasePending) {
++        // Allow the commit squash to propagate to the front end before
++        // pausing for the single Python stats.reset(). No ROI fetch yet.
++        if (uint64_t(cpu->curCycle()) <= lastStart + drainGuard + 1)
++            return;
++        panic_if(!queue.empty() || !pending.empty(),
++                 "Unexpected work outstanding at the ROI barrier");
++        releasePending = true;
++        exitSimLoop("VMT ROI ready");
++        return;
++    }
++
++    // First measured tick. Rebuild the original admission order, not the
++    // order in which processes completed their different setup routines.
++    // VmtRms::initialize() will snapshot these warmed registers now.
++    for (unsigned i = 0; i < logical; ++i) {
++        auto &ctx = context[i];
++        panic_if(ctx.state != Parked || ctx.slot != -1,
++                 "ROI T%u missing from the start barrier", i);
++        ctx.state = enabled() ? Ready : Running;
++        if (enabled()) {
++            if (i < slots)
++                activate(i, i);
++            else
++                queue.push_back(i);
++        }
++    }
++    roiLive = true;
++}
++
++} // namespace o3
++} // namespace gem5
 --- /dev/null
 +++ b/src/cpu/o3/vmt_rms.cc
 @@ -0,0 +1,344 @@
@@ -1396,6 +1618,23 @@
 +} // namespace o3
 +} // namespace gem5
 +#endif
+--- a/src/base/loader/elf_object.cc
++++ b/src/base/loader/elf_object.cc
+@@ -380,8 +380,12 @@
+         return;
+     }
+ 
+-    image.addSegment({ name, phdr.p_paddr, imageData,
+-                       phdr.p_offset, phdr.p_filesz });
++    // A pure .bss PT_LOAD can start at an aligned offset past EOF.
++    // It only needs the zero-filled segment below.
++    if (phdr.p_filesz) {
++        image.addSegment({ name, phdr.p_paddr, imageData,
++                           phdr.p_offset, phdr.p_filesz });
++    }
+     Addr uninitialized = phdr.p_memsz - phdr.p_filesz;
+     if (uninitialized) {
+         // There may be parts of a segment which aren't included in the
 --- a/src/arch/arm/ArmMMU.py
 +++ b/src/arch/arm/ArmMMU.py
 @@ -98,6 +98,16 @@

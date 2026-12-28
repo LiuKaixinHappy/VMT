@@ -56,7 +56,10 @@ def check_elf(path):
             kind, flags, off, _, _, file_size, mem_size, _ = struct.unpack("<IIQQQQQQ", f.read(56))
             require(kind not in (2, 3), f"{path}: PT_DYNAMIC/PT_INTERP not supported, link -static -no-pie")
             if kind == 1:
-                require(file_size <= mem_size and off + file_size <= size, f"{path}: truncated ELF segment")
+                # A pure .bss segment can have a page-aligned offset past
+                # EOF. Only file-backed bytes need to fit in the file.
+                require(file_size <= mem_size and (not file_size or off + file_size <= size),
+                        f"{path}: truncated ELF segment")
                 executable |= bool(flags & 1 and file_size)
         require(executable, f"{path}: missing executable load segment")
 

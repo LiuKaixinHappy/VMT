@@ -1,0 +1,16 @@
+{
+  "workloads": {
+    "compute": ["compute.elf"],
+    "chase": ["chase.elf"],
+    "mixed": ["compute.elf", "chase.elf"]
+  },
+  "descriptions": {
+    "compute": "每个进程先预热 64 轮，再在 ROI 内累加 1,024 次并检查结果。每进程实测区间应提交 3,080 条指令。",
+    "chase": "每个进程先构建独立的 512 KiB 链表，再在 ROI 内做 8,192 次依赖读，最后验证回到起点。每进程应提交 24,583 条指令。",
+    "mixed": "compute 和 chase 交替入队。各进程预热长度不同，统一从起点屏障释放后计时。"
+  },
+  "checks": {
+    "compute.elf": {"expected_insts": 3080, "expected_stdout": ""},
+    "chase.elf": {"expected_insts": 24583, "expected_stdout": ""}
+  }
+}

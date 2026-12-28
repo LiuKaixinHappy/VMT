@@ -15,12 +15,12 @@ import sys
 from tempfile import TemporaryDirectory
 
 from workloads import require, digest, load_suite
-from validate import audit, matched
+from validate import ROI_WORDS, audit, matched
 from report import report
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "experiment.py"
-RELEASE = "5bc25cd3a690f09f39b6d12b690f7fd11bea66c0158ff518d772f6c881e1b978"
+RELEASE = "c30198ad20ea6c820b7d2e86b46316e5df42b9aa369de2146831b5fc3dd22ca8"
 COMMON = ["--tlb", "tagged", "--l2", "256", "--latency", "50", "--dtlb", "64",
           "--walk", "40", "--miss", "32", "--switch", "0", "--asid", "2",
           "--rms", "cache", "--lanes", "2"]
@@ -46,11 +46,13 @@ def binary(opt):
             yield exe
 
 
-def execute(sim, out, mode, batch, max_ticks, timeout):
+def execute(sim, out, mode, batch, max_ticks, timeout, roi_start=0):
     out.mkdir()
     write_json(out / "batch.json", batch)
     cmd = [str(sim), "--debug-flags=SyscallBase", "-d", str(out), str(SCRIPT),
            "--batch", str(out / "batch.json"), "--mode", mode, "--max-ticks", str(max_ticks), *COMMON]
+    if roi_start:
+        cmd.extend(["--roi-start", hex(roi_start)])
     write_json(out / "command.json", {"argv":cmd, "VMT_RMS_STRIDE_LINES":7})
     log_path = out / "gem5.log"
     with log_path.open("wb") as log:
@@ -59,10 +61,11 @@ def execute(sim, out, mode, batch, max_ticks, timeout):
                                 stderr=subprocess.STDOUT, timeout=timeout)
     if result.returncode:
         with log_path.open("rb") as log:
-            log.seek(max(0, log_path.stat().st_size-800))
-            snippet = log.read().decode(errors="replace").strip()
+            log.seek(max(0, log_path.stat().st_size-16384))
+            tail = log.read().decode(errors="replace").split("--- BEGIN LIBC BACKTRACE ---")[0]
+            snippet = tail.strip()[-1000:]
         raise RuntimeError(f"gem5 returned {result.returncode}. {snippet}")
-    data = audit(out, batch, mode)
+    data = audit(out, batch, mode, roi_start)
     write_json(out / "observed.json", data)
     return data
 
@@ -74,10 +77,11 @@ def measure(name, tasks, folder, sim, opt):
     for tag, n, mode in [("smt2",2,"smt")] + [
             (m+str(n),n,m) for n in opt.sizes for m in ("fifo","vmt")]:
         try:
-            run = execute(sim, folder / tag, mode, tasks[:n], opt.max_ticks, opt.timeout)
+            run = execute(sim, folder / tag, mode, tasks[:n], opt.max_ticks, opt.timeout, opt.roi_start)
             row["runs"][tag] = run
             print(f"{name}  {tag:>6}  {run['cycles']:>12,} cycles  "
-                  f"{run['switches']:>8,} swaps", flush=True)
+                  f"{run['switches']:>8,} swaps" +
+                  (f"  {run['insts']:,} ROI instructions" if opt.roi_start else ""), flush=True)
         except (ValueError, RuntimeError, OSError, KeyError, subprocess.TimeoutExpired) as error:
             message = str(error)
             row["errors"][tag] = message
@@ -102,6 +106,9 @@ def run(opt):
     require(not any(opt.output.iterdir()), "choose an empty output directory")
     plan, descriptions = load_suite(opt.inputs, max(opt.sizes))
     print(f"Loaded {len(plan)} workloads, N={opt.sizes}, each using 1 ArmO3CPU / 2 slots.")
+    if opt.roi_start:
+        print(f"ROI {opt.roi_start:#x} -> {ROI_WORDS[opt.roi_start]:#x}. "
+              "Common start barrier, last committed end, no Linux exit required.")
     raw = opt.output / "raw"
     raw.mkdir()
     with binary(opt) as sim:
@@ -109,6 +116,9 @@ def run(opt):
                     config_sha256=digest(SCRIPT), sizes=opt.sizes, clock_ghz=2, slots=2,
                     workers=opt.workers, max_ticks=opt.max_ticks, timeout_s=opt.timeout,
                     common_flags=COMMON, stride_lines=7)
+        if opt.roi_start:
+            meta.update(roi_start=opt.roi_start, roi_end=ROI_WORDS[opt.roi_start],
+                        measurement="roi_barrier_to_last_end")
         write_json(opt.output / "settings.json", meta)
         indexed = {}
         with ThreadPoolExecutor(max_workers=opt.workers) as pool:
@@ -118,7 +128,7 @@ def run(opt):
                 indexed[futures[future]] = future.result()
         rows = [indexed[k] for k in sorted(indexed)]
     write_json(opt.output/"results.json", dict(settings=meta, results=rows, descriptions=descriptions))
-    report(opt.output, rows, opt.sizes, descriptions=descriptions)
+    report(opt.output, rows, opt.sizes, descriptions=descriptions, roi_start=opt.roi_start)
     return 1 if any(r["errors"] for r in rows) else 0
 
 
@@ -133,6 +143,8 @@ def parse():
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--timeout", type=int, default=3600)
     p.add_argument("--max-ticks", type=int, default=50_000_000_000)
+    p.add_argument("--roi-start", type=lambda word: int(word, 0), default=0,
+                   choices=(0, *ROI_WORDS))
     return p.parse_args()
 
 

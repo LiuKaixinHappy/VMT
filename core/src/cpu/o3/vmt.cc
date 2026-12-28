@@ -80,8 +80,11 @@ VMT::VMT(CPU *c, const BaseO3CPUParams &p)
                            uint64_t(p.commitToDecodeDelay),
                            uint64_t(p.commitToFetchDelay)})),
       robBudget(p.numROBEntries), lqBudget(p.LQEntries),
-      sqBudget(p.SQEntries), stats(c, p.numThreads)
+      sqBudget(p.SQEntries),
+      roiStart(p.vmtRoiStart), stats(c, p.numThreads)
 {
+    if (roiEnabled())
+        setupRoi();
     if (!enabled())
         return;
     fatal_if(FullSystem || slots > logical || logical > MaxThreads ||
@@ -163,6 +166,14 @@ VMT::~VMT() = default;
 void
 VMT::committed(const DynInstPtr &inst)
 {
+    if (roiEnabled()) {
+        if (isMarker(inst->staticInst)) {
+            commitMarker(inst);
+            return;
+        }
+        if (!roiLive || !enabled())
+            return;
+    }
     context[inst->threadNumber].needProgress = false;
     rms->committed(inst);
 }
@@ -170,7 +181,8 @@ VMT::committed(const DynInstPtr &inst)
 void
 VMT::issueRms()
 {
-    rms->issue(cpu->iew.ldstQueue);
+    if (!roiEnabled() || roiLive)
+        rms->issue(cpu->iew.ldstQueue);
 }
 
 bool
@@ -182,7 +194,8 @@ VMT::rmsResponse(Packet *pkt)
 void
 VMT::sent(const DynInstPtr &inst, const void *request)
 {
-    if (!missCycles || inst->isMicroop() || inst->isAtomic() ||
+    if ((roiEnabled() && !roiLive) ||
+        !missCycles || inst->isMicroop() || inst->isAtomic() ||
         inst->isDataPrefetch() || inst->isInstPrefetch() ||
         inst->isHtmCmd() || inst->strictlyOrdered() || inst->isSquashed())
         return;
@@ -217,7 +230,8 @@ VMT::response(const DynInstPtr &inst, const void *request)
 bool
 VMT::startSwap(const DynInstPtr &inst)
 {
-    if (!missCycles || !inst->isLoad() || inst->readyToCommit() ||
+    if ((roiEnabled() && !roiLive) ||
+        !missCycles || !inst->isLoad() || inst->readyToCommit() ||
         inst->isExecuted() || inst->isSquashed() || inst->getFault() != NoFault)
         return false;
     const ThreadID tid = inst->threadNumber;
@@ -342,7 +356,12 @@ VMT::audit()
 void
 VMT::tick()
 {
-    rms->initialize();
+    if (roiEnabled() && !roiLive)
+        roiTick();
+    if (!enabled())
+        return;
+    if (!roiEnabled() || roiLive)
+        rms->initialize();
     // With no oversubscription, preserve the stock O3 idle clock gating.
     // CPU::wakeCPU includes skipped idle cycles in numCycles. Neither
     // slot can be transferring or pending a replacement in this case.

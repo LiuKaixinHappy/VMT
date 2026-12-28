@@ -44,17 +44,36 @@ def outcome(pair):
     return "win" if delta > 0 else "lose" if delta < 0 else "same"
 
 
-def headings():
+def report_fields(roi_start):
+    if not roi_start:
+        return FIELDS
+    fields = dict(FIELDS)
+    fields.update({
+        "smt2_cycles": ("SMT2 参考", "ROI 周期 · 2 进程",
+            "两个硬件线程只运行队列前两个进程的 ROI。相同负载共用这项参考，计算收益时用同批 FIFO 作基线。"),
+        "fifo_cycles": ("FIFO 基线 N", "ROI 周期 · N 进程",
+            "两个槽按队列顺序运行 N 段 ROI，进程提交 END 才让下一个进程补位。O3 核内指令仍可乱序执行。"),
+        "vmt_cycles": ("VMT N", "ROI 周期 · N 进程",
+            "相同的 N 段 ROI。符合条件的读请求阻塞提交、已等待至少 32 周期且有候补时，VMT 可主动换出。计入切换和寄存器搬运开销。"),
+        "switches": ("主动换出", "ROI 内 · 次",
+            "整批测量区间内 VMT 因长延迟读取主动换出的总次数。每个进程可以被换出多次。提交 END 后的补位单独统计。"),
+        "roi_insts": ("ROI 指令", "条 · N 进程",
+            "N 个进程从 START 之后到 END 之前提交的架构指令之和。预热、两个标记和末尾循环均不计入。FIFO 和 VMT 逐进程核对通过才显示。"),
+    })
+    return fields
+
+
+def headings(fields):
     return "".join(
         f'<th scope="col" title="{escape(note)}"><a href="#field-{key}">'
         f'{label}<small>{unit}</small></a></th>'
-        for key, (label, unit, note) in FIELDS.items())
+        for key, (label, unit, note) in fields.items())
 
 
-def glossary():
+def glossary(fields):
     return "".join(
         f'<div id="field-{key}"><dt>{label}<code>{key}</code></dt><dd>{escape(note)}</dd></div>'
-        for key, (label, _, note) in FIELDS.items())
+        for key, (label, _, note) in fields.items())
 
 
 def queue(row, n):
@@ -121,6 +140,8 @@ def interpretation(p):
 
 def table_row(p, row, index, note):
     name, n = p["workload"], p["n"]
+    roi = "roi_insts" in p
+    finish = "提交 END " if roi else "退出"
     if not re.fullmatch(r"raw/[0-9]+", p["raw"]):
         raise ValueError("unexpected result directory")
     cells = []
@@ -140,7 +161,7 @@ def table_row(p, row, index, note):
 
     for key, tag, label in (
             ("smt2_cycles", "smt2", "普通 SMT2 只执行前两个进程"),
-            ("fifo_cycles", f"fifo{n}", f"FIFO 等进程退出后补位，完成全部 {n} 个进程"),
+            ("fifo_cycles", f"fifo{n}", f"FIFO 等进程{finish}后补位，完成全部 {n} 个进程"),
             ("vmt_cycles", f"vmt{n}", f"VMT 允许主动换出，完成相同的 {n} 个进程")):
         value = p[key]
         if value is None:
@@ -148,6 +169,10 @@ def table_row(p, row, index, note):
         else:
             link = f'<a href="{p["raw"]}/{tag}/stats.txt">{show(value)}</a>'
             tip = f"{label}，共 {show(value)} 个整核周期。"
+            if roi:
+                run = row["runs"][tag]
+                tip += (f'\n（末次 END {show(run["final_tick"])} − 屏障 {show(run["barrier_tick"])}）'
+                        f' ÷ 500 = {show(value)} 周期。')
             if tag == "smt2":
                 tip += "这项参考不参与收益计算。"
             cell(link, tip + "\n点击查看 stats.txt 中的 system.cpu.numCycles。", link=True)
@@ -165,8 +190,18 @@ def table_row(p, row, index, note):
     swaps = p["switches"]
     switch_tip = "没有可用的换出计数。" if swaps is None else (
         f"{n} 个进程合计主动换出 {show(swaps)} 次。"
-        f"进程自然退出后另有 {n-2} 次补位，未计入此列。\n原始计数为 system.cpu.vmt.switches。")
+        f"进程{finish}后另有 {n-2} 次补位，未计入此列。\n原始计数为 system.cpu.vmt.switches。")
     cell(show(swaps), switch_tip)
+    if roi:
+        total = p["roi_insts"]
+        tip = "配对未通过校验，无法确认共同指令数。"
+        if total is not None:
+            summands = " + ".join(show(proc["insts"]) for proc in row["runs"][f"fifo{n}"]["processes"])
+            tip = (f"{summands} = {show(total)} 条。\nFIFO 和 VMT 逐进程一致，均排除预热和标记。"
+                   "\n点击查看 processes.csv 中的每个进程。")
+            cell(f'<a href="processes.csv">{show(total)}</a>', tip, link=True)
+        else:
+            cell("—", tip)
     return f'<tr id="row-{index}-{n}">' + "".join(cells) + "</tr>"
 
 
@@ -199,7 +234,7 @@ def examples(valid, indexes):
     return "".join(cards)
 
 
-def render(dest, pairs, errors, results, descriptions):
+def render(dest, pairs, errors, results, descriptions, roi_start=0):
     indexes = {row["workload"]:i for i, row in enumerate(results)}
     sizes = sorted({p["n"] for p in pairs})
     lines = []
@@ -215,9 +250,28 @@ def render(dest, pairs, errors, results, descriptions):
         problems = '<section class="problem"><h2>未通过校验的运行</h2>' + "".join(
             f'<p>{escape(e["workload"])}  {escape(e["run"])}</p><pre>{escape(e["message"])}</pre>'
             for e in errors) + '</section>'
+    fields = report_fields(roi_start)
+    if roi_start:
+        end = 0xff400110 if roi_start == 0xff410110 else 0xff410110
+        scope = (f'<p class="roi"><strong>ROI 计时</strong>　<code>{roi_start:#x}</code> 开始 → '
+                 f'<code>{end:#x}</code> 结束。全部进程到达起点后统一计时，最后一个进程提交终点时停止。</p>')
+        timing = (
+            '预热阶段按 FIFO 执行。每个进程提交 START 后让出执行槽，全部到齐后统一清零统计，'
+            '保留缓存、TLB 和寄存器状态，按原队列顺序重新分配两个槽。'
+            '整批周期 =（最后一个 END 的 tick − 共同起点的 tick）÷ 500。'
+            '两个标记不计为工作指令，计时包含释放后的取指、调度和 END 提交开销。'
+            '</p><p>在 <a href="runs.csv">runs.csv</a> 中，<code>barrier_tick</code> 是统一起点，'
+            '<code>final_tick</code> 是最后一个终点。<a href="processes.csv">processes.csv</a> 中的 '
+            '<code>roi_start_tick</code> 和 <code>roi_end_tick</code> 记录各进程提交标记的时刻，'
+            '<code>pre_insts</code> 是预热指令数，<code>insts</code> 是实测指令数。'
+            '进程提交 END 即完成，<code>exit_tick</code> 留空。')
+    else:
+        scope = ""
+        timing = "从启动到最后一个进程退出，两个槽同时经历的周期只计一次。"
     parts = {
-        "counts":counts, "headings":headings(), "rows":"".join(lines), "errors":problems,
-        "glossary":glossary(), "examples":examples(valid, indexes),
+        "scope":scope, "timing":timing, "process_link":"进程与标记" if roi_start else "进程退出",
+        "counts":counts, "headings":headings(fields), "rows":"".join(lines), "errors":problems,
+        "glossary":glossary(fields), "examples":examples(valid, indexes),
         "workloads":workload_guide(results, descriptions, sizes),
     }
     template = Path(__file__).with_name("report.html.in").read_text(encoding="utf-8")

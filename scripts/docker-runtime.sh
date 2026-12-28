@@ -10,7 +10,10 @@ exact="sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de"
 release="python@$exact"
 native="${VMT_NATIVE_IMAGE:-}"
 if [[ -z "$native" && -z "${VMT_IMAGE:-}" && "$host" != arm64 && "$host" != aarch64 ]]; then
-    if docker image inspect arm-o3-vmt:25.1.0.1 >/dev/null 2>&1; then
+    # The original native image used the same tag before ROI support.
+    # Only auto-select a compatible image for marked slices.
+    if docker image inspect arm-o3-vmt:25.1.0.1 >/dev/null 2>&1 &&
+            [[ "${start:-0}" == 0 || "$(docker image inspect --format '{{index .Config.Labels "vmt.roi-capable"}}' arm-o3-vmt:25.1.0.1 2>/dev/null || true)" == vmt ]]; then
         native=arm-o3-vmt:25.1.0.1
     elif ! docker run --rm --network=none --platform linux/arm64 "$release" \
         python3 -c 'import platform; assert platform.machine() in ("arm64","aarch64")' >/dev/null 2>&1; then

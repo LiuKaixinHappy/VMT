@@ -9,7 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT / "runner"))
-from validate import audit, matched
+from validate import ROI_WORDS, audit, matched
 from workloads import require, resolve
 
 
@@ -22,6 +22,11 @@ def check(out, reference=False):
     observed = json.loads((out/"results.json").read_text())
     meta, results = observed["settings"], observed["results"]
     sizes = meta["sizes"]
+    roi_start = meta.get("roi_start", 0)
+    if roi_start:
+        require(roi_start in ROI_WORDS and meta["roi_end"] == ROI_WORDS[roi_start] and
+                meta.get("measurement") == "roi_barrier_to_last_end", "unexpected ROI settings")
+        require(not reference, "The historical reference only covers Linux exit workloads")
     require(json.loads((out/"settings.json").read_text()) == meta, "inconsistent run settings")
     require(sizes in ([4], [8], [4,8]) and meta["slots"] == meta["clock_ghz"] == 2, "wrong settings")
     require(len(set(r["workload"] for r in results)) == len(results), "duplicate workload")
@@ -58,7 +63,9 @@ def check(out, reference=False):
                     and (run["mode"],run["n"])==expected_tags[tag], "invalid tag")
             batch = json.loads((dest/"batch.json").read_text())
             require(batch == tasks[:run["n"]], (name,tag,"batch order"))
-            require(run == audit(dest,batch,run["mode"]), (name,tag,"raw data mismatch"))
+            require(run == audit(dest,batch,run["mode"],roi_start), (name,tag,"raw data mismatch"))
+            if roi_start:
+                require(run["final_tick"] <= meta["max_ticks"], (name,tag,"tick budget exceeded"))
             require(json.loads((dest/"observed.json").read_text())==run, (name,tag,"observation"))
             subset = [p for p in jobs if (p["tag"],p["workload"])==(tag,name)]
             require(len(subset)==run["n"],(name,tag,"bad job count"))
@@ -67,8 +74,9 @@ def check(out, reference=False):
                     require(saved[field]==("" if value is None else str(value)),(name,tag,field))
             actual = [p for p in runs if (p["tag"],p["workload"])==(tag,name)]
             require(len(actual)==1,(name,tag,"missing run"))
-            for field in ("cycles","ticks","insts","switches"):
-                require(int(actual[0][field])==run[field],(name,tag,field))
+            for field, value in run.items():
+                if field != "processes":
+                    require(actual[0][field] == ("" if value is None else str(value)), (name,tag,field))
             found[name+str(run["n"]),run["mode"]] = run
         require(int(item["smt2_cycles"])==result["runs"]["smt2"]["cycles"], (name,"SMT2"))
         for n in sizes:
@@ -84,6 +92,9 @@ def check(out, reference=False):
                 require(abs(float(p[0][k])-val)<1e-7 and abs(float(item[f"{k}_{n}"])-val)<1e-7,
                         (name,n,k,val))
             require(int(p[0]["saved_cycles"])==f-v,(name,n,"saved cycles"))
+            if roi_start:
+                require(int(p[0]["roi_insts"]) == int(item[f"roi_insts_{n}"]) == a["insts"] == b["insts"],
+                        (name,n,"unequal ROI totals"))
     if reference:
         require({r['workload'] for r in results}==set(release_inputs), "use bundled workloads")
         seen=set()

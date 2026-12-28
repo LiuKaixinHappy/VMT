@@ -20,8 +20,45 @@ cd VMT
 | 只看 8 进程 | `./run.sh workloads 8` |
 | 两档一起跑 | `./run.sh workloads 4 8`，也可以省略两档数字或写 `4,8` |
 | 跑自己的程序 | `./run.sh "/path/to/my workloads" 4 8` |
+| 跑没有 Linux 退出调用的标记切片 | `./run.sh "/path/to/my slices" 4 8 --roi` |
 
 **4 和 8 是一批内的逻辑进程总数**，分别为两个执行槽的 2 倍、4 倍。每次均模拟一个 CPU 核。脚本只把相互独立的仿真并行提交，不会用并行的宿主进程充当模拟的进程。
+
+## 按 ROI 起止标记计时
+
+对同一批独立切片，用 **完成相同 ROI 所需的整核周期** 计算加速比。若固定周期后比较提交指令数，测到的是该时间窗口的整核 IPC。调度可能让不同进程推进到不同位置，甚至进入尾部自旋，因此这个数不能直接表示完成整批切片的加速比。
+
+```bash
+./run.sh tests/roi 4 8 --roi
+./run.sh "/path/to/my slices" 4 8 --roi
+```
+
+第一条运行三个内置无退出用例。第二条用自己的静态 AArch64 ELF 目录或下文的 `batches.json`。每个进程都应执行同一约定的一对 32 位 AArch64 指令，标记在 O3 提交时生效。无需修改原 ELF。每个进程只测第一段完整 ROI。
+
+| 运行选项 | START 指令 | END 指令 | 完成条件 |
+|---|---|---|---|
+| `--roi` 或环境变量 `VMT_ROI=1` | `0xff410110` | `0xff400110` | 每个进程都提交 END |
+| `--roi=reset-dump` | `0xff400110` | `0xff410110` | 兼容按相反顺序标记的切片 |
+| 默认 | 保留 gem5 原指令行为 | 保留 gem5 原指令行为 | 每个进程均以 Linux 状态码 0 退出 |
+
+1. **预热**。FIFO、VMT 都按相同的两槽 FIFO 顺序运行到各进程的 START。先到的进程暂停并让出槽。所有进程就绪后统一清零一次统计，保留寄存器、内存、缓存、TLB 和预测器状态。
+2. **计时**。按原队列顺序释放两个执行槽。FIFO 在 END 补位，VMT 还可因长延迟读取主动切换。各进程提交 END 后停止推进，终点后的循环不执行。整批在最后一个 END 时结束，不要求调用 `exit(0)`。
+3. **比较**。同一档中的 FIFO 和 VMT 必须逐进程匹配标记 PC、预热状态记录、提交指令数和输出，才能计算 `FIFO 周期 / VMT 周期`。指令数排除预热、两个标记和尾部。周期计入放行后的取指、切换及 END 提交开销。SMT2 只测前两个进程。
+
+报告和 `pairs.csv` 的 `roi_insts` 是两次运行各自完成的同一份工作量。`runs.csv` 提供整批的 `barrier_tick`、`final_tick`，在当前 2 GHz 配置下，`cycles = (final_tick − barrier_tick) / 500`。`processes.csv` 保存每进程的 `roi_start_pc`、`roi_end_pc`、`roi_start_tick`、`roi_end_tick`、预热指令数 `pre_insts` 和区间指令数 `insts`，`exit_tick` 留空。个别进程的 START 到达时刻早于统一计时点，不能对各进程的时间直接求和。
+
+用 [slice.S](tests/roi/slice.S) 生成的三组切片在 END 后都紧跟无限循环。以下是默认配置的合成验证结果，尚未测量真实 agent 切片。
+
+| 负载 | 进程数 | ROI 指令 | FIFO 周期 | VMT 周期 | 吞吐变化 |
+|---|---:|---:|---:|---:|---:|
+| compute 整数循环 | 4 | 12,320 | 16,764 | 16,764 | 0.000% |
+| compute | 8 | 24,640 | 33,402 | 33,402 | 0.000% |
+| chase 512 KiB 依赖读 | 4 | 98,332 | 2,154,121 | 1,277,405 | +68.633% |
+| chase | 8 | 196,664 | 4,319,351 | 2,998,378 | +44.056% |
+| mixed 交替排队 | 4 | 55,326 | 1,047,478 | 1,060,481 | −1.226% |
+| mixed | 8 | 110,652 | 2,163,009 | 1,300,847 | +66.277% |
+
+切片应能独立到达 START 和 END。若某进程的预热依赖另一进程先执行 ROI 内的代码，起点屏障会阻止它继续。标记缺失、顺序错误、空区间、提前退出或达到 `VMT_MAX_TICKS` 上限时，相应运行失败。上限覆盖预热与测量的总和。请核对 `errors.csv` 和各运行的 `gem5.log`。普通运行也不会把超时当作有效收益。如曾手工指定旧的 `VMT_GEM5` 或 `VMT_NATIVE_IMAGE`，请改用随仓库提供的版本或重新编译。
 
 ## 读结果
 
@@ -36,14 +73,15 @@ python3 -B runner/report.py "results/your-run-directory"
 | 指标 | 计算方法 |
 |---|---|
 | `smt2_cycles` | 普通双线程 O3 只跑队列的头两个程序，作为两进程参考 |
-| `fifo_cycles_4`、`fifo_cycles_8` | 同一核处理相应的 N 个进程，两个槽只在进程退出后按队列补位 |
+| `fifo_cycles_4`、`fifo_cycles_8` | 同一核处理相应的 N 个进程，两个槽只在进程退出或提交 ROI 终点后按队列补位 |
 | `vmt_cycles_4`、`vmt_cycles_8` | 执行相同的 N 个进程，长延迟读阻塞时可以主动换入候补进程 |
 | `speedup_N` | `FIFO(N) / VMT(N)`，大于 1 表示加速 |
 | `throughput_gain_pct_N` | `100 × (FIFO(N) / VMT(N) − 1)`，正值为吞吐提升 |
 | `time_saved_pct_N` | `100 × (1 − VMT(N) / FIFO(N))`，正值为周期节省 |
-| `switches_N` | VMT 主动换出次数，另在 `runs.csv` 的 `exit_refills` 记录退出补位 |
+| `switches_N` | VMT 主动换出次数，另在 `runs.csv` 的 `exit_refills` 记录进程退出或 ROI 完成后的补位 |
+| `roi_insts_N` | 仅 ROI 模式提供，每档逐进程核验一致后报告的指令总数 |
 
-总周期取最后一个进程退出时的 **`system.cpu.numCycles`**，两个槽共同经历的周期只算一次。FIFO 约束的是进程补位顺序，槽内依然使用乱序发射。每一档都以同样数量、顺序和输入的 FIFO 批次为基线。4 进程和 8 进程完成的工作量不同，两进程参考不参与收益计算。
+总周期取 **`system.cpu.numCycles`**，两个槽共同经历的周期只算一次。默认统计启动到末次退出，`--roi` 统计统一放行到末次 END。FIFO 约束的是进程补位顺序，槽内依然使用乱序发射。每一档都以同样数量、顺序和输入的 FIFO 批次为基线。4 进程和 8 进程完成的工作量不同，两进程参考不参与收益计算。
 
 ### 内置示例的参考结果
 
@@ -93,9 +131,11 @@ python3 -B runner/report.py "results/your-run-directory"
 
 每一组可列 1 到 8 个条目，按顺序循环补足或截断到 N。例如 `mixed` 的 4 进程队列为 A、B、A、B。可直接写满 8 个条目控制每个位置。`elf`、`cwd`、`stdin` 都相对负载根目录，默认工作目录为根目录。`args` 不含程序本身。可选检查字段为 `sha256`、`expected_insts` 和 `expected_stdout`，标准输出需包含实际换行。
 
+在 ROI 模式下，`expected_insts` 按单进程实测区间填写，`expected_stdout` 覆盖进程从启动到提交 END 产生的全部标准输出。参考[标记切片清单](tests/roi/batches.json)。
+
 要先试输入文件，运行 `./run.sh tests/io 4 8`。这个[小例子](tests/io/batches.json)用同一个 ELF 交替接收两套参数、标准输入和工作目录。各进程实际读取文件，输出应交替为 `A:v1a` 和 `B:v2b`。
 
-**模型边界**。gem5 使用 SE 系统调用模拟。当前寄存器搬运模型覆盖整数和条件码，建议先用单线程、确定性、无动态加载器的标量程序，例如 `-static -no-pie` 的独立入口程序。浮点、SIMD、SVE 等未建模的目的寄存器会触发核验失败。程序需要支持在 SE 下独立运行并正常退出，模拟内存共 512 MiB。动态链接程序、直接提交的 trace、检查点、容器镜像以及依赖完整 Linux 内核的沙箱都需要先适配。这里尚未接入 agent 切片。
+**模型边界**。gem5 使用 SE 系统调用模拟。当前寄存器搬运模型覆盖整数和条件码，建议先用单线程、确定性、无动态加载器的标量程序，例如 `-static -no-pie` 的独立入口程序。浮点、SIMD、SVE 等未建模的目的寄存器会触发核验失败。程序需要在 SE 下独立运行并正常退出或提交指定的 ROI 终点，模拟内存共 512 MiB。动态链接程序、直接提交的 trace、检查点、容器镜像以及依赖完整 Linux 内核的沙箱都需要先适配。
 
 输入目录只读挂载，只运行可信程序。输出目录含输入路径、命令行和进程输出，默认被 Git 忽略。不要把密钥或敏感参数作为测试输入。
 
@@ -117,6 +157,7 @@ RUN=results/your-run-directory
 python3 -B scripts/check_run.py "$RUN" --reference
 python3 -B -m unittest discover -s tests
 ./tests/integration.sh
+python3 -B tests/roi_integration.py
 ```
 
 ### 修改微架构与复跑旧对照

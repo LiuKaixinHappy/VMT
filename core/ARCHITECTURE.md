@@ -4,7 +4,7 @@
 
 [源码补丁](gem5-v25.1.0.1-vmt.patch) 包括下述 O3 控制器和 ARM 翻译模型。复现实验的入口为 [experiment.py](../experiment.py)，批量校验由 [campaign.py](../campaign.py) 完成。本文引用的 C++ 路径相对 gem5 源码树。
 
-新模块可以直接阅读 [槽调度实现](src/cpu/o3/vmt.cc)、[上下文状态](src/cpu/o3/vmt.hh)、[标量状态搬运](src/cpu/o3/vmt_rms.cc)、[传输队列](src/cpu/o3/vmt_rms.hh) 和 [ARM 地址翻译时序](src/arch/arm/se_asid_timing.hh)。这五个文件是编译源码的逐字节副本，随本地校验核对哈希。已有 O3、LSQ、MMU 和构建文件的修改收录在完整补丁中。重建脚本使用完整补丁。
+新模块可以直接阅读 [槽调度实现](src/cpu/o3/vmt.cc)、[上下文状态](src/cpu/o3/vmt.hh)、[ROI 标记和屏障](src/cpu/o3/vmt_roi.cc)、[标量状态搬运](src/cpu/o3/vmt_rms.cc)、[传输队列](src/cpu/o3/vmt_rms.hh) 和 [ARM 地址翻译时序](src/arch/arm/se_asid_timing.hh)。这六个文件是编译源码的逐字节副本，随本地校验核对哈希。已有 O3、LSQ、MMU 和构建文件的修改收录在完整补丁中。重建脚本使用完整补丁。
 
 ## 一、一个执行槽和一个逻辑上下文各代表什么
 
@@ -25,6 +25,17 @@ gem5 用 `numThreads=N` 分配功能上下文。`vmtSlots=0` 保留普通 O3 调
 4. 每增加一个功能上下文，为它补足 gem5 保存架构状态所消耗的物理寄存器条目。实验配置相对双线程基准每进程多配 42 个整数、44 个向量、18 个谓词、1 个矩阵和 6 个条件码条目。启动时 `VMT_REG_FREE` 记录初始可用重命名余量，跨进程数比较时应相同。向量元素条目由 gem5 按向量数派生。
 
 这些限制适用于执行资源。模拟器仍然为每个逻辑进程保留寄存器映射、分支历史等功能状态。它不能据此估算真实硬件中每个进程需要多少 SRAM、寄存器端口或能耗。模拟器中的 `activeThreads` 也包含尚未退出的排队上下文，保证能够处理清理和异步响应。
+
+### ROI 模式如何替代进程退出
+
+普通实验设置 `vmtRoiStart=0`。`run.sh --roi` 将 CPU 参数设置为 `0xff410110`，配对终点是 `0xff400110`。这两个 AArch64 编码在普通 gem5 中分别会请求 dumpstats 和 resetstats。ROI 模式在取指译码后仅为该 CPU 替换这两个精确编码，保留共享译码缓存和其他 m5 操作。替换指令没有寄存器输入输出，不读取 x0/x1 作延时，也不会改写 x0。
+
+1. **取指与提交**。`IsQuiesce` 阻止当前线程越过标记取指，`IsNonSpeculative` 要求到达 ROB 头并等待早先存储完成，`IsSquashAfter` 使前端按提交后的 PC 恢复。仅成功提交标记才改变状态。错误路径标记随分支冲刷撤销。两个标记跳过 O3 的工作指令计数，END 本身的提交时间计入区间。
+2. **建立相同的起点**。准备阶段关闭主动换出，FIFO 和 VMT 都按两个槽依次预热。进程提交 START，控制器核对 ROB、IQ、LSQ 已清空，随后将进程置为 Parked 并释放槽。全部进程到齐并完成前端冲刷后，控制器发出 `VMT ROI ready`。配置脚本统一执行一次 `m5.stats.reset()`，按剩余 tick 预算继续。此操作保留缓存和地址翻译状态。
+3. **测量与完成**。下一周期恢复原始入队顺序。寄存器搬运模型此时读取预热后的标量状态，避免把启动前的寄存器值当作切换起点。两进程参考保持 `vmtSlots=0`。各进程提交 END 后转为 Finished，并释放各自的槽。最后一个 END 发出 `VMT ROI complete`，不必模拟 Linux 退出。提前的退出调用和标记顺序错误会使仿真失败。
+4. **复核**。[validate.py](../runner/validate.py) 从 `gem5.log` 的 `VMT_ROI START`、`ROI_BARRIER`、`VMT_ROI END` 逐项核验时间、标记值、线程号和指令数。整批满足 `finalTick − barrier_tick = simTicks = system.cpu.numCycles × 500`，窗口内仅有一个统计块。每次比较还核对 FIFO 和 VMT 对应进程的起止 PC、预热长度、起点时刻、输出和 ROI 指令数。统计项 `exitRefills` 在此模式下表示 END 后的补位，仍应等于 N − 2。
+
+此协议适用于各自能独立到达标记的切片，测量一对标记。预热时按两槽顺序执行，共享缓存保留最后的预热状态。对极短片段，取指恢复和 END 处理也可能占较高的周期比例。真实切片应同时校验执行结果。对仅含 BSS 的可加载段，加载器只构建清零区域，支持文件偏移对齐到文件末尾之后的 ELF。
 
 ## 二、何时发生一次中途换人
 

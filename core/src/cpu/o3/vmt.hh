@@ -13,6 +13,7 @@
 #include "base/statistics.hh"
 #include "base/types.hh"
 #include "cpu/inst_seq.hh"
+#include "cpu/static_inst_fwd.hh"
 #include "cpu/o3/dyn_inst_ptr.hh"
 #include "cpu/o3/limits.hh"
 
@@ -30,11 +31,15 @@ class VMT
   public:
     VMT(CPU *cpu, const BaseO3CPUParams &params);
 
+    bool roiEnabled() const { return roiStart != 0; }
+    bool isMarker(const StaticInstPtr &inst) const;
+    StaticInstPtr marker(const StaticInstPtr &inst) const;
     bool enabled() const { return slots != 0; }
     unsigned numSlots() const { return slots; }
     bool canRun(ThreadID tid) const
     {
-        return !enabled() || context[tid].state == Running;
+        return (!enabled() && !roiEnabled()) ||
+               context[tid].state == Running;
     }
 
     void tick();
@@ -62,7 +67,19 @@ class VMT
     unsigned iqBudget = 0;
     uint64_t now = 0;
 
-    enum State { Ready, Running, Draining, Waiting, Reserved, Finished };
+    // No transfer while preparing the common starting state. The batch
+    // barrier also applies to standalone, two-thread O3 (vmtSlots == 0).
+    const uint32_t roiStart;
+    bool roiLive = false;
+    bool releasePending = false;
+    unsigned starts = 0;
+    unsigned ends = 0;
+    uint64_t lastStart = 0;
+    void setupRoi();
+    void roiTick();
+    void commitMarker(const DynInstPtr &inst);
+
+    enum State { Ready, Running, Draining, Waiting, Reserved, Parked, Finished };
     struct Context {
         State state = Ready;
         int slot = -1;

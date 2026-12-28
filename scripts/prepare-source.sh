@@ -33,7 +33,7 @@ if src.count("['-O0', '-g0']") != 1:
 p.write_text(src.replace("['-O0', '-g0']", "['-O2', '-g0']"))
 PY
     "${checkhash[@]}" "$project/core/optimized-source.sha256"
-    for src in src/cpu/o3/vmt{,_rms}.{cc,hh} src/arch/arm/se_asid_timing.hh; do
+    for src in src/cpu/o3/vmt{,_rms}.{cc,hh} src/cpu/o3/vmt_roi.cc src/arch/arm/se_asid_timing.hh; do
         cmp "$project/core/$src" "$src"
     done
 fi
