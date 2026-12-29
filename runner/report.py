@@ -46,7 +46,7 @@ def compare(row, n, roi_start=0):
     return r
 
 
-def report(dest: Path, results: list, sizes: list, *, descriptions=None, roi_start=0):
+def report(dest: Path, results: list, sizes: list, *, descriptions=None, roi_start=0, ksim=False):
     runs, processes, summary, pairs, errors = [], [], [], [], []
     columns = ["workload","smt2_cycles"]
     metrics = ["fifo_cycles","vmt_cycles","speedup","throughput_gain_pct","time_saved_pct","switches"]
@@ -55,10 +55,10 @@ def report(dest: Path, results: list, sizes: list, *, descriptions=None, roi_sta
     for n in sizes:
         columns.extend(f"{m}_{n}" for m in metrics)
     columns += ["status","raw"]
-    scope = "ROI" if roi_start else "Total"
+    scope = "ksim window" if ksim else "ROI" if roi_start else "Total"
     print(f"\n{scope} system.cpu.numCycles  |  speedup = FIFO(N) / VMT(N)")
     print("workload             SMT2   N       FIFO(N)        VMT(N)     speedup   throughput    time saved"
-          + ("    ROI insts" if roi_start else ""))
+          + ("    window insts" if ksim else "    ROI insts" if roi_start else ""))
     for row in results:
         name = row["workload"]
         ref = row["runs"].get("smt2",{}).get("cycles")
@@ -85,14 +85,16 @@ def report(dest: Path, results: list, sizes: list, *, descriptions=None, roi_sta
     write_rows(dest/"pairs.csv",list(pairs[0]),pairs)
     run_fields = ["roi_start","roi_end","barrier_tick","final_tick"] if roi_start else []
     proc_fields = ["roi_start_pc","roi_end_pc","roi_start_tick","roi_end_tick","pre_insts"] if roi_start else []
+    if ksim:
+        proc_fields += ["resume_pc","stop_kind","stop_hits","path"]
     write_rows(dest/"runs.csv",["workload","tag","mode","n","cycles","ticks","insts","switches","exit_refills",
                                 "free_regs","l2_misses",*run_fields,"raw"],runs)
     write_rows(dest/"processes.csv",["workload","tag","index","pid","program","insts","exit_tick","swaps",
                                      "running_slot_cycles","elf_sha256","stdout_sha256","stderr_sha256",
                                      *proc_fields,"raw"],processes)
     write_rows(dest/"errors.csv",["workload","run","message","raw"],errors)
-    render(dest, pairs, errors, results, descriptions or {}, roi_start)
-    end_kind = "completed ROIs" if roi_start else "process exits"
+    render(dest, pairs, errors, results, descriptions or {}, roi_start, ksim)
+    end_kind = "ksim windows" if ksim else "completed ROIs" if roi_start else "process exits"
     print(f"\n{len(runs)} validated simulations, {len(processes)} {end_kind}, "
           f"{len(pairs)} planned pairs, {len(errors)} errors. See report.html and summary.csv.")
 
@@ -128,7 +130,7 @@ def refresh(dest: Path):
     pairs = [compare(row, n, roi_start) for row in results for n in sizes]
     errors = [{"workload":row["workload"], "run":tag, "message":message}
               for row in results for tag, message in row["errors"].items()]
-    render(dest, pairs, errors, results, notes, roi_start)
+    render(dest, pairs, errors, results, notes, roi_start, data["settings"].get("ksim", False))
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ def outcome(pair):
     return "win" if delta > 0 else "lose" if delta < 0 else "same"
 
 
-def report_fields(roi_start):
+def report_fields(roi_start, ksim=False):
     if not roi_start:
         return FIELDS
     fields = dict(FIELDS)
@@ -60,6 +60,19 @@ def report_fields(roi_start):
         "roi_insts": ("ROI 指令", "条 · N 进程",
             "N 个进程从 START 之后到 END 之前提交的架构指令之和。预热、两个标记和末尾循环均不计入。FIFO 和 VMT 逐进程核对通过才显示。"),
     })
+    if ksim:
+        fields.update({
+            "smt2_cycles": ("SMT2 参考", "窗口周期 · 2 进程",
+                "只运行队列前两个进程的测量窗口。计算收益时使用同批 FIFO 周期。"),
+            "fifo_cycles": ("FIFO 基线 N", "窗口周期 · N 进程",
+                "两个执行槽按顺序运行 N 个切片。进程完成指定窗口，清理流水线后再补位。核内仍为 O3 乱序执行。"),
+            "vmt_cycles": ("VMT N", "窗口周期 · N 进程",
+                "VMT 运行同一批 N 个窗口。读请求阻塞提交、已等待至少 32 周期且有就绪候补进程时，可以主动换出。计入状态搬运和切换开销。"),
+            "switches": ("主动换出", "测量窗口内 · 次",
+                "VMT 因长延迟读取而主动换出的总次数。完成指定窗口后正常补位另计。"),
+            "roi_insts": ("窗口指令", "条 · N 进程",
+                "各进程在窗口里提交的架构指令数之和。按数量或 PC 停止时计入最后一条指令，标记指令不计入。"),
+        })
     return fields
 
 
@@ -92,7 +105,29 @@ def program_names(programs):
     return " → ".join(programs)
 
 
-def workload_guide(rows, notes, sizes):
+def ksim_boundaries(row):
+    """Show a representative validated trace for each distinct process rule."""
+    traces = []
+    seen = set()
+    for run in sorted(row["runs"].values(), key=lambda run: -run["n"]):
+        for p in run["processes"]:
+            kind = p["stop_kind"]
+            last = p["roi_end_pc"]
+            if kind == "insts":
+                rule = f'提交第 {show(p["insts"])} 条指令（{last}）时停止'
+            elif kind == "pc":
+                rule = f'第 {show(p["stop_hits"])} 次提交 {last} 时停止'
+            else:
+                rule = f'在 {last} 提交 0xff400110 后停止'
+            text = (f'{p["program"]}　入口 {p["roi_start_pc"]}，从 {p["resume_pc"]} 恢复，'
+                    f'{rule}。共 {show(p["insts"])} 条，路径指纹 {p["path"]}。')
+            if text not in seen:
+                traces.append(f'<p>{escape(text)}</p>')
+                seen.add(text)
+    return "".join(traces)
+
+
+def workload_guide(rows, notes, sizes, ksim=False):
     items = []
     for i, row in enumerate(rows):
         name = row["workload"]
@@ -106,6 +141,8 @@ def workload_guide(rows, notes, sizes):
         else:
             order = "本负载没有通过校验的完整队列，请查看异常记录。"
         description = f'<p>{escape(notes[name])}</p>' if notes.get(name) else ""
+        if ksim:
+            description += ksim_boundaries(row)
         items.append(f'<div id="load-{i}"><dt>{escape(name)}</dt>'
                      f'<dd>{description}<span>{escape(order)}</span></dd></div>')
     return "".join(items)
@@ -138,10 +175,10 @@ def interpretation(p):
     }
 
 
-def table_row(p, row, index, note):
+def table_row(p, row, index, note, ksim=False):
     name, n = p["workload"], p["n"]
     roi = "roi_insts" in p
-    finish = "提交 END " if roi else "退出"
+    finish = "完成测量窗口" if ksim else "提交 END " if roi else "退出"
     if not re.fullmatch(r"raw/[0-9]+", p["raw"]):
         raise ValueError("unexpected result directory")
     cells = []
@@ -171,7 +208,8 @@ def table_row(p, row, index, note):
             tip = f"{label}，共 {show(value)} 个整核周期。"
             if roi:
                 run = row["runs"][tag]
-                tip += (f'\n（末次 END {show(run["final_tick"])} − 屏障 {show(run["barrier_tick"])}）'
+                boundary = "最后终点" if ksim else "末次 END"
+                tip += (f'\n（{boundary} {show(run["final_tick"])} − 屏障 {show(run["barrier_tick"])}）'
                         f' ÷ 500 = {show(value)} 周期。')
             if tag == "smt2":
                 tip += "这项参考不参与收益计算。"
@@ -234,13 +272,13 @@ def examples(valid, indexes):
     return "".join(cards)
 
 
-def render(dest, pairs, errors, results, descriptions, roi_start=0):
+def render(dest, pairs, errors, results, descriptions, roi_start=0, ksim=False):
     indexes = {row["workload"]:i for i, row in enumerate(results)}
     sizes = sorted({p["n"] for p in pairs})
     lines = []
     for p in pairs:
         i = indexes[p["workload"]]
-        lines.append(table_row(p, results[i], i, descriptions.get(p["workload"], "")))
+        lines.append(table_row(p, results[i], i, descriptions.get(p["workload"], ""), ksim))
     valid = [p for p in pairs if not p["error"]]
     counts = (f'{len(valid)} 组有效，{sum(p["saved_cycles"]>0 for p in valid)} 组加速，'
               f'{sum(p["saved_cycles"]==0 for p in valid)} 组持平，'
@@ -250,8 +288,23 @@ def render(dest, pairs, errors, results, descriptions, roi_start=0):
         problems = '<section class="problem"><h2>未通过校验的运行</h2>' + "".join(
             f'<p>{escape(e["workload"])}  {escape(e["run"])}</p><pre>{escape(e["message"])}</pre>'
             for e in errors) + '</section>'
-    fields = report_fields(roi_start)
-    if roi_start:
+    fields = report_fields(roi_start, ksim)
+    if ksim:
+        scope = ('<p class="roi"><strong>ksim 切片窗口</strong>　所有进程在 ELF 入口提交 '
+                 '<code>0xff410110</code> 后统一计时，最后一个进程到达指定终点时停止。'
+                 '按指令数或 PC 截取的结果仅适用于该窗口。<a href="#loads">查看各切片终点</a></p>')
+        timing = (
+            '整批周期 =（最后一个终点的 tick − 共同起点的 tick）÷ 500。'
+            '共同起点为 <code>barrier_tick</code>，最后终点为 <code>final_tick</code>。'
+            '不计入口前开销，计入释放后的取指、调度和切换开销。'
+            '</p><p>在 <a href="processes.csv">processes.csv</a> 中，<code>stop_kind</code> '
+            '为 <code>insts</code> 时按每进程提交指令数停止，为 <code>pc</code> 时按地址和命中次数 '
+            '<code>stop_hits</code> 停止，为 <code>marker</code> 时实际提交了 <code>0xff400110</code>。'
+            '<code>roi_start_pc</code> 记录入口，<code>resume_pc</code> 是恢复地址，'
+            '<code>roi_end_pc</code> 为最后提交的工作指令或结束标记地址。'
+            '<code>path</code> 记录提交的 PC 和指令编码的顺序指纹。'
+            'FIFO 与 VMT 必须逐进程核对终点、指令数、路径和输出，才计算收益。')
+    elif roi_start:
         end = 0xff400110 if roi_start == 0xff410110 else 0xff410110
         scope = (f'<p class="roi"><strong>ROI 计时</strong>　<code>{roi_start:#x}</code> 开始 → '
                  f'<code>{end:#x}</code> 结束。全部进程到达起点后统一计时，最后一个进程提交终点时停止。</p>')
@@ -269,10 +322,10 @@ def render(dest, pairs, errors, results, descriptions, roi_start=0):
         scope = ""
         timing = "从启动到最后一个进程退出，两个槽同时经历的周期只计一次。"
     parts = {
-        "scope":scope, "timing":timing, "process_link":"进程与标记" if roi_start else "进程退出",
+        "scope":scope, "timing":timing, "process_link":"进程与终点" if ksim else "进程与标记" if roi_start else "进程退出",
         "counts":counts, "headings":headings(fields), "rows":"".join(lines), "errors":problems,
         "glossary":glossary(fields), "examples":examples(valid, indexes),
-        "workloads":workload_guide(results, descriptions, sizes),
+        "workloads":workload_guide(results, descriptions, sizes, ksim),
     }
     template = Path(__file__).with_name("report.html.in").read_text(encoding="utf-8")
     # Substitute once so workload names containing template markers remain literal.

@@ -4,7 +4,7 @@
 
 [源码补丁](gem5-v25.1.0.1-vmt.patch) 包括下述 O3 控制器和 ARM 翻译模型。复现实验的入口为 [experiment.py](../experiment.py)，批量校验由 [campaign.py](../campaign.py) 完成。本文引用的 C++ 路径相对 gem5 源码树。
 
-新模块可以直接阅读 [槽调度实现](src/cpu/o3/vmt.cc)、[上下文状态](src/cpu/o3/vmt.hh)、[ROI 标记和屏障](src/cpu/o3/vmt_roi.cc)、[标量状态搬运](src/cpu/o3/vmt_rms.cc)、[传输队列](src/cpu/o3/vmt_rms.hh) 和 [ARM 地址翻译时序](src/arch/arm/se_asid_timing.hh)。这六个文件是编译源码的逐字节副本，随本地校验核对哈希。已有 O3、LSQ、MMU 和构建文件的修改收录在完整补丁中。重建脚本使用完整补丁。
+新模块可以直接阅读 [槽调度实现](src/cpu/o3/vmt.cc)、[上下文状态](src/cpu/o3/vmt.hh)、[ROI 标记和屏障](src/cpu/o3/vmt_roi.cc)、[标量状态搬运](src/cpu/o3/vmt_rms.cc)、[传输队列](src/cpu/o3/vmt_rms.hh)、[ARM 地址翻译时序](src/arch/arm/se_asid_timing.hh) 和 [ksim 状态恢复](src/arch/arm/ksim_restore.hh)。这些文件是编译源码的逐字节副本，随本地校验核对哈希。已有 O3、LSQ、MMU 和构建文件的修改收录在完整补丁中。重建脚本使用完整补丁。
 
 ## 一、一个执行槽和一个逻辑上下文各代表什么
 
@@ -36,6 +36,15 @@ gem5 用 `numThreads=N` 分配功能上下文。`vmtSlots=0` 保留普通 O3 调
 4. **复核**。[validate.py](../runner/validate.py) 从 `gem5.log` 的 `VMT_ROI START`、`ROI_BARRIER`、`VMT_ROI END` 逐项核验时间、标记值、线程号和指令数。整批满足 `finalTick − barrier_tick = simTicks = system.cpu.numCycles × 500`，窗口内仅有一个统计块。每次比较还核对 FIFO 和 VMT 对应进程的起止 PC、预热长度、起点时刻、输出和 ROI 指令数。统计项 `exitRefills` 在此模式下表示 END 后的补位，仍应等于 N − 2。
 
 此协议适用于各自能独立到达标记的切片，测量一对标记。预热时按两槽顺序执行，共享缓存保留最后的预热状态。对极短片段，取指恢复和 END 处理也可能占较高的周期比例。真实切片应同时校验执行结果。对仅含 BSS 的可加载段，加载器只构建清零区域，支持文件偏移对齐到文件末尾之后的 ELF。
+
+### ksim 单入口和显式恢复
+
+`--ksim` 在原屏障基础上设置 `vmtKsim=true`。每个 SE Process 有独立的 `ksimWindow`（入口、指令数、终止 PC、命中次数、恢复 PC）、`ksimMaps`（文件偏移、虚拟地址、字节数三元组）和 `ksimRegs`（寄存器编号、值二元组）。[输入转换](../runner/ksim.py) 校验入口位于可执行 `PT_LOAD`，仅接受对齐的 A64 dump。取指时按实际编码匹配，避免依赖原始译码是否标为 `IsPseudo`。在提交点再核验入口 PC、零预热指令和 START 次序。
+
+1. `ArmProcess64::initState` 建立 ELF、栈和 EL0T 寄存器映射后，才用进程自己的页表恢复额外原始字节和标量寄存器。地址不从节名或 reset 偏移推导。只有显式指定 `resume_pc` 才会在入口提交时重定向。日志的 `VMT_KSIM FIRST` 来自屏障释放后的第一条实际提交指令。
+2. `Commit::commitInsts` 只在成功提交后调用 `sliceBoundary`。与 `commitStatsN.numInsts` 一致，宏指令只在最后一个微操作处计数。PC 次数按线程独立累计。每个进程的路径指纹依次混入提交 PC 和编码，用于发现等长异路径。真实 reset 仍走原来的 END 逻辑。
+3. 指令数或 PC 达标时记录 `VMT_KSIM STOP`，`SquashAfterPending` 阻止同一组里更年轻的指令继续提交。提交序号先通知 IEW 和 Rename，避免最后一批加载、存储及旧映射无法释放。IQ 在冲刷反馈到达前跳过该进程待丢弃的就绪操作。进程在 `Finishing` 状态保留物理槽，直至冲刷延迟已过且 ROB、IQ、LSQ 为空，等待时间计入 `drainSlotCycles`。不额外增加物理槽、端口或队列容量。
+4. 最后一个终点提交时停止计时。该批不用等待最后一次冲刷结束，较早进程为补位所付出的排空时间已包含在总周期内。审计要求配置、映射日志、起点和实际终点与逐进程声明匹配，FIFO/VMT 路径指纹须一致。详见 [使用说明](../docs/ksim.md)。
 
 ## 二、何时发生一次中途换人
 

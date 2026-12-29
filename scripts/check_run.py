@@ -23,7 +23,12 @@ def check(out, reference=False):
     meta, results = observed["settings"], observed["results"]
     sizes = meta["sizes"]
     roi_start = meta.get("roi_start", 0)
-    if roi_start:
+    ksim = meta.get("ksim", False)
+    if ksim:
+        require(roi_start == 0xff410110 and meta["roi_end"] is None and
+                meta["measurement"] == "ksim_barrier_to_last_boundary" and not reference,
+                "unexpected ksim settings")
+    elif roi_start:
         require(roi_start in ROI_WORDS and meta["roi_end"] == ROI_WORDS[roi_start] and
                 meta.get("measurement") == "roi_barrier_to_last_end", "unexpected ROI settings")
         require(not reference, "The historical reference only covers Linux exit workloads")
@@ -50,6 +55,7 @@ def check(out, reference=False):
         require(folder.resolve().is_relative_to(out.resolve()), "invalid raw path")
         plan = json.loads((folder/"workload.json").read_text())
         tasks = plan["jobs"]
+        require(all(("ksim" in p) == ksim for p in tasks), (name,"inconsistent ksim state"))
         require(plan["workload"]==name and len(tasks)==max(sizes), (name,"workload manifest"))
         require(json.loads((folder/"result.json").read_text())==result, (name,"workload result"))
         if reference:

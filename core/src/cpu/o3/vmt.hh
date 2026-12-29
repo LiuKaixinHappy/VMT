@@ -10,6 +10,7 @@
 #include <memory>
 #include <unordered_map>
 
+#include "arch/generic/pcstate.hh"
 #include "base/statistics.hh"
 #include "base/types.hh"
 #include "cpu/inst_seq.hh"
@@ -31,6 +32,13 @@ class VMT
   public:
     VMT(CPU *cpu, const BaseO3CPUParams &params);
 
+    bool ksimEnabled() const { return ksim; }
+    bool sliceBoundary(const DynInstPtr &inst, PCStateBase &next);
+    bool discardingSliceTail(ThreadID tid) const
+    {
+        return ksim && (context[tid].state == Finishing ||
+                        context[tid].state == Finished);
+    }
     bool roiEnabled() const { return roiStart != 0; }
     bool isMarker(const StaticInstPtr &inst) const;
     StaticInstPtr marker(const StaticInstPtr &inst) const;
@@ -70,6 +78,14 @@ class VMT
     // No transfer while preparing the common starting state. The batch
     // barrier also applies to standalone, two-thread O3 (vmtSlots == 0).
     const uint32_t roiStart;
+    const bool ksim;
+    struct Slice {
+        Addr entry = 0, stop = 0, resume = 0;
+        uint64_t budget = 0, hit = 0, seen = 0;
+        uint64_t path = 14695981039346656037ULL;
+    };
+    std::array<Slice, MaxThreads> slices;
+    void setupKsim(const BaseO3CPUParams &p);
     bool roiLive = false;
     bool releasePending = false;
     unsigned starts = 0;
@@ -79,7 +95,7 @@ class VMT
     void roiTick();
     void commitMarker(const DynInstPtr &inst);
 
-    enum State { Ready, Running, Draining, Waiting, Reserved, Parked, Finished };
+    enum State { Ready, Running, Draining, Waiting, Reserved, Parked, Finishing, Finished };
     struct Context {
         State state = Ready;
         int slot = -1;

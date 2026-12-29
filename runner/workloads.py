@@ -46,14 +46,15 @@ def check_elf(path):
         require(len(header) == 64 and header[:6] == b"\x7fELF\x02\x01"
                 and struct.unpack_from("<HH", header, 16) == (2, 183),
                 f"{path}: expected a static little-endian AArch64 Linux ELF (ET_EXEC, non-PIE)")
-        offset, = struct.unpack_from("<Q", header, 32)
+        entry, offset = struct.unpack_from("<QQ", header, 24)
         stride, count = struct.unpack_from("<HH", header, 54)
         require(count and stride >= 56 and offset + stride * count <= size,
                 f"{path}: malformed program header table")
         executable = False
+        loads = []
         for i in range(count):
             f.seek(offset + i * stride)
-            kind, flags, off, _, _, file_size, mem_size, _ = struct.unpack("<IIQQQQQQ", f.read(56))
+            kind, flags, off, va, _, file_size, mem_size, _ = struct.unpack("<IIQQQQQQ", f.read(56))
             require(kind not in (2, 3), f"{path}: PT_DYNAMIC/PT_INTERP not supported, link -static -no-pie")
             if kind == 1:
                 # A pure .bss segment can have a page-aligned offset past
@@ -61,7 +62,10 @@ def check_elf(path):
                 require(file_size <= mem_size and (not file_size or off + file_size <= size),
                         f"{path}: truncated ELF segment")
                 executable |= bool(flags & 1 and file_size)
+                loads.append(dict(offset=off, vaddr=va, filesz=file_size, memsz=mem_size,
+                                  executable=bool(flags & 1)))
         require(executable, f"{path}: missing executable load segment")
+        return entry, loads
 
 
 def discover(root):

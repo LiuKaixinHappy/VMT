@@ -21,8 +21,28 @@ cd VMT
 | 两档一起跑 | `./run.sh workloads 4 8`，也可以省略两档数字或写 `4,8` |
 | 跑自己的程序 | `./run.sh "/path/to/my workloads" 4 8` |
 | 跑没有 Linux 退出调用的标记切片 | `./run.sh "/path/to/my slices" 4 8 --roi` |
+| 检查 ksim 的入口和可加载终点 | `python3 -B scripts/inspect_ksim.py "/path/to/slices"` |
+| 按采集端给出的每进程指令数测 ksim | `./run.sh "/path/to/slices" 4 8 --ksim --insts N` |
+| 跑内置 ksim 合成验证 | `./run.sh tests/ksim 4 8 --ksim` |
 
 **4 和 8 是一批内的逻辑进程总数**，分别为两个执行槽的 2 倍、4 倍。每次均模拟一个 CPU 核。脚本只把相互独立的仿真并行提交，不会用并行的宿主进程充当模拟的进程。
+
+## ksim 只有入口 dump 时怎么跑
+
+先用 `python3 -B scripts/inspect_ksim.py 切片目录` 检查 ELF。已有仿真结果时，再用 `python3 -B scripts/inspect_ksim.py --logs 结果目录` 看配置和每个进程实际提交的起点、恢复 PC、终点。两条命令均只读，不运行 ELF。
+
+若 `0xff410110` 位于入口，且 `0xff400110` 只在 `PT_LOAD` 之外的字节中出现，按采集端已知信息选一种命令。这里的数字仅对应内置用例。
+
+```bash
+# 每个进程从入口标记后提交 385 条架构指令
+./run.sh "/path/to/count-slices" 4 8 --ksim --insts 385
+# 每个进程第 97 次提交 PC 0x401280 的普通指令时停止，包含该指令
+./run.sh "/path/to/pc-slices" 4 8 --ksim --end-pc 0x401280 --end-hits 97
+# 每个文件的窗口不同，或要恢复非 PT_LOAD 页、寄存器和真实 END
+./run.sh tests/ksim 4 8 --ksim
+```
+
+前两种方式要求入口后的控制流已经能独立执行。没有有效终点时，任意 N 只能用于探测可运行的前缀。**不能将前缀收益外推到整段原始 ROI**。如果程序依赖 ksim 恢复现场，先按导出格式提供映射与状态，避免把引导代码当成目标程序。见 [ksim 适配和排查指南](docs/ksim.md) 与 [可运行的 ksim.json](tests/ksim/ksim.json)。
 
 ## 按 ROI 起止标记计时
 
@@ -158,6 +178,7 @@ python3 -B scripts/check_run.py "$RUN" --reference
 python3 -B -m unittest discover -s tests
 ./tests/integration.sh
 python3 -B tests/roi_integration.py
+python3 -B tests/ksim_integration.py
 ```
 
 ### 修改微架构与复跑旧对照

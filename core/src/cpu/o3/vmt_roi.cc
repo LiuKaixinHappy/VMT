@@ -7,6 +7,9 @@
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
 #include "sim/full_system.hh"
+#include "sim/process.hh"
+#include "params/BaseO3CPU.hh"
+#include "params/Process.hh"
 #include "sim/sim_exit.hh"
 
 namespace gem5
@@ -49,7 +52,9 @@ class RoiMarker final : public ArmISA::ArmStaticInst
 bool
 VMT::isMarker(const StaticInstPtr &inst) const
 {
-    if (!inst->isPseudo())
+    // In slice mode match the actual A64 word even when a decoder
+    // build did not classify the original instruction as IsPseudo.
+    if (!ksim && !inst->isPseudo())
         return false;
     const ArmISA::ExtMachInst emi = inst->getEMI();
     const uint32_t word = emi;
@@ -81,6 +86,13 @@ VMT::commitMarker(const DynInstPtr &inst)
     const uint32_t word = inst->staticInst->getEMI();
     const Addr pc = inst->pcState().instAddr();
     const uint64_t insts = cpu->commitStats[tid]->numInsts.value();
+    if (ksim) {
+        const auto &s = slices[tid];
+        fatal_if(!roiLive && (pc != s.entry || insts != 0),
+                 "KSIM T%u first marker must retire at entry %#x", tid, s.entry);
+        fatal_if(roiLive && word != roiStart && (s.stop || s.budget),
+                 "KSIM T%u reached a reset before the declared boundary", tid);
+    }
     fatal_if((word == roiStart) == roiLive,
              "ROI T%u unexpected %s marker at PC %#x (expected %s)",
              tid, word == roiStart ? "START" : "END", pc,
@@ -101,6 +113,8 @@ VMT::commitMarker(const DynInstPtr &inst)
         lastStart = cpu->curCycle();
     } else {
         fatal_if(insts == 0, "ROI T%u empty region", tid);
+        if (ksim)
+            inform("VMT_KSIM PATH tid=%u path=%#x", tid, slices[tid].path);
         if (++ends == logical)
             exitSimLoop("VMT ROI complete");
     }
@@ -144,6 +158,91 @@ VMT::roiTick()
     }
     roiLive = true;
 }
+
+void
+VMT::setupKsim(const BaseO3CPUParams &p)
+{
+    fatal_if(roiStart != Dump || logical != p.workload.size(),
+             "KSIM requires entry dump markers and independent workloads");
+    for (unsigned i = 0; i < logical; ++i) {
+        const auto &pp =
+            static_cast<const ProcessParams &>(p.workload[i]->params());
+        const auto &win = pp.ksimWindow;
+        fatal_if(win.size() != 5 || !win[0] || (win[1] && win[2]) ||
+                 bool(win[2]) != bool(win[3]),
+                 "Invalid KSIM measurement window for T%u", i);
+        auto &s = slices[i];
+        s.entry = win[0];
+        s.budget = win[1];
+        s.stop = win[2];
+        s.hit = win[3];
+        s.resume = win[4];
+        inform("VMT_KSIM CONFIG tid=%u entry=%#x budget=%llu stop=%#x "
+               "hit=%llu resume=%#x", i, s.entry, s.budget, s.stop,
+               s.hit, s.resume);
+    }
+}
+
+bool
+VMT::sliceBoundary(const DynInstPtr &inst, PCStateBase &next)
+{
+    const ThreadID tid = inst->threadNumber;
+    auto &s = slices[tid];
+    if (isMarker(inst->staticInst)) {
+        // A recorded resume PC is an explicit part of the supplied state.
+        // Never derive a control transfer from a byte match in the file.
+        if (!roiLive && s.resume)
+            next.set(s.resume);
+        return false;
+    }
+    if (!roiLive || (inst->isMicroop() && !inst->isLastMicroop()))
+        return false;
+
+    const Addr pc = inst->pcState().instAddr();
+    const uint64_t count = cpu->commitStats[tid]->numInsts.value();
+    if (count == 1) {
+        const Addr expected = s.resume ? s.resume : s.entry + 4;
+        fatal_if(pc != expected,
+                 "KSIM T%u resumed at %#x, expected %#x", tid, pc, expected);
+        inform("VMT_KSIM FIRST tid=%u tick=%llu pc=%#x", tid, curTick(), pc);
+    }
+    // Cheap deterministic check for different dynamic instruction streams.
+    // Each architectural instruction contributes exactly once, after commit.
+    s.path = (s.path ^ pc) * 1099511628211ULL;
+    const auto word = uint32_t(inst->staticInst->getEMI());
+    s.path = (s.path ^ word) * 1099511628211ULL;
+    fatal_if(word == 0x14000000 && pc != s.stop,
+             "KSIM T%u reached a self-branch at %#x before the boundary, "
+             "refusing to count the spin loop as work", tid, pc);
+    if (!s.budget && !s.stop)
+        return false;
+    if (s.budget) {
+        if (count < s.budget)
+            return false;
+        panic_if(count != s.budget, "KSIM T%u missed commit budget", tid);
+    } else if (pc != s.stop || ++s.seen != s.hit) {
+        return false;
+    }
+
+    auto &ctx = context[tid];
+    panic_if(ctx.state != Running, "KSIM T%u finished outside a slot", tid);
+    if (enabled()) {
+        auto &owner = slot[ctx.slot];
+        panic_if(owner.owner != tid || owner.next != InvalidThreadID,
+                 "KSIM T%u has an invalid slot at the boundary", tid);
+        ctx.state = Finishing;
+        owner.started = now;
+    } else {
+        ctx.state = Finished;
+    }
+    inform("VMT_KSIM STOP tid=%u tick=%llu pc=%#x by=%s hits=%llu "
+           "insts=%llu path=%#x", tid, curTick(), pc,
+           s.budget ? "insts" : "pc", s.seen, count, s.path);
+    if (++ends == logical)
+        exitSimLoop("VMT ROI complete");
+    return true;
+}
+
 
 } // namespace o3
 } // namespace gem5

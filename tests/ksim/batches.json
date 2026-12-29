@@ -1,0 +1,22 @@
+{
+  "workloads": {
+    "count": "count.elf",
+    "pc": "pc.elf",
+    "chase": "chase.elf",
+    "saved": "saved.elf",
+    "mixed": ["chase.elf", "pc.elf", "count.elf", "saved.elf"]
+  },
+  "checks": {
+    "count.elf": {"expected_insts": 385},
+    "pc.elf": {"expected_insts": 292},
+    "chase.elf": {"expected_insts": 771},
+    "saved.elf": {"expected_insts": 207}
+  },
+  "descriptions": {
+    "count": "合成切片。入口后执行整数循环，按每进程 385 条指令停止，跳过末尾自旋。",
+    "pc": "合成切片。与 count 使用相同 ELF，在循环分支第 97 次提交时停止。",
+    "chase": "合成切片。每个进程沿独立的 256 条缓存行执行依赖读取，检查 VMT 是否真的换出进程。",
+    "saved": "合成切片。显式恢复高地址代码和标量寄存器。入口后的 br x16 自然跳入恢复页，核对寄存器后提交真实结束标记。",
+    "mixed": "合成切片。混合三种完成条件，检查不同进程先后停止时能否保持相同的逐进程工作量。"
+  }
+}

@@ -1,12 +1,13 @@
 --- a/src/cpu/o3/BaseO3CPU.py
 +++ b/src/cpu/o3/BaseO3CPU.py
-@@ -71,6 +71,16 @@
+@@ -71,6 +71,17 @@
          return True
  
      activity = Param.Unsigned(0, "Initial count")
 +
 +    # SE-only: numThreads holds the logical process count, while vmtSlots
 +    # bounds live pipelines. Zero preserves the native O3 path.
++    vmtKsim = Param.Bool(False, "Replay explicitly described ksim slices")
 +    vmtRoiStart = Param.UInt32(0, "AArch64 ROI start opcode, zero keeps normal m5 ops")
 +    vmtSlots = Param.Unsigned(0, "Physical slots, zero disables VMT")
 +    vmtMissCycles = Param.Unsigned(17, "Outstanding load age (0: exit only)")
@@ -80,7 +81,21 @@
                  ++num_committed;
                  cpu->commitStats[tid]
                      ->committedInstType[head_inst->opClass()]++;
-@@ -1247,7 +1267,10 @@
+@@ -1039,7 +1059,12 @@
+ 
+                 // If this is an instruction that doesn't play nicely with
+                 // others squash everything and restart fetch
+-                if (head_inst->isSquashAfter())
++                // SquashAfterPending blocks another retirement this cycle.
++                // Send doneSeqNum first so IEW can release committed loads
++                // and stores, then squash the younger instructions.
++                if ((cpu->vmt.ksimEnabled() &&
++                     cpu->vmt.sliceBoundary(head_inst, *pc[tid])) ||
++                    head_inst->isSquashAfter())
+                     squashAfter(tid, head_inst);
+ 
+                 if (drainPending) {
+@@ -1247,7 +1272,10 @@
          return false;
      }
  
@@ -349,7 +364,20 @@
  
          for (ThreadID tid : *activeThreads) {
              if (iqPolicy == SMTQueuePolicy::Partitioned) {
-@@ -986,6 +989,8 @@
+@@ -892,7 +895,11 @@
+ 
+         assert(issuing_inst->seqNum == (*order_it).oldestInst);
+ 
+-        if (issuing_inst->isSquashed()) {
++        // A ksim stop retires the last real instruction before sending
++        // SquashAfter. Drop ready younger operations during that feedback
++        // cycle. The normal IQ squash will reclaim their entries.
++        if (issuing_inst->isSquashed() ||
++            cpu->vmt.discardingSliceTail(issuing_inst->threadNumber)) {
+             readyInsts[op_class].pop();
+ 
+             if (!readyInsts[op_class].empty()) {
+@@ -986,6 +993,8 @@
                  queueOnList[op_class] = false;
              }
  
@@ -461,7 +489,7 @@
              if (robPolicy == SMTQueuePolicy::Partitioned) {
 --- /dev/null
 +++ b/src/cpu/o3/vmt.cc
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,414 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +// Long-latency load triggered, precise squash and replay for gem5 O3 SE.
 +#include "cpu/o3/vmt.hh"
@@ -545,10 +573,12 @@
 +                           uint64_t(p.commitToFetchDelay)})),
 +      robBudget(p.numROBEntries), lqBudget(p.LQEntries),
 +      sqBudget(p.SQEntries),
-+      roiStart(p.vmtRoiStart), stats(c, p.numThreads)
++      roiStart(p.vmtRoiStart), ksim(p.vmtKsim), stats(c, p.numThreads)
 +{
 +    if (roiEnabled())
 +        setupRoi();
++    if (ksim)
++        setupKsim(p);
 +    if (!enabled())
 +        return;
 +    fatal_if(FullSystem || slots > logical || logical > MaxThreads ||
@@ -739,6 +769,21 @@
 +VMT::service(unsigned idx)
 +{
 +    auto &s = slot[idx];
++    // A count/PC boundary may still have younger work in flight. The
++    // departing context retains the slot until its real squash has drained.
++    if (ksim && s.owner != InvalidThreadID &&
++        context[s.owner].state == Finishing) {
++        const ThreadID tid = s.owner;
++        if (now - s.started <= drainGuard + 1 || !cpu->rob.isEmpty(tid) ||
++            cpu->iew.instQueue.getCount(tid) ||
++            cpu->iew.ldstQueue.getCount(tid)) {
++            ++stats.drainSlotCycles;
++            return;
++        }
++        context[tid].slot = -1;
++        context[tid].state = Finished;
++        s = Slot{};
++    }
 +    if (s.owner == InvalidThreadID) {
 +        const ThreadID tid = takeReady();
 +        if (tid != InvalidThreadID) {
@@ -861,7 +906,7 @@
 +} // namespace gem5
 --- /dev/null
 +++ b/src/cpu/o3/vmt.hh
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,158 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +// AArch64 SE experiment: precise squash/replay on a long-latency head load.
 +// The SE ThreadContexts hold functional context state, not execution rights.
@@ -874,6 +919,7 @@
 +#include <memory>
 +#include <unordered_map>
 +
++#include "arch/generic/pcstate.hh"
 +#include "base/statistics.hh"
 +#include "base/types.hh"
 +#include "cpu/inst_seq.hh"
@@ -895,6 +941,13 @@
 +  public:
 +    VMT(CPU *cpu, const BaseO3CPUParams &params);
 +
++    bool ksimEnabled() const { return ksim; }
++    bool sliceBoundary(const DynInstPtr &inst, PCStateBase &next);
++    bool discardingSliceTail(ThreadID tid) const
++    {
++        return ksim && (context[tid].state == Finishing ||
++                        context[tid].state == Finished);
++    }
 +    bool roiEnabled() const { return roiStart != 0; }
 +    bool isMarker(const StaticInstPtr &inst) const;
 +    StaticInstPtr marker(const StaticInstPtr &inst) const;
@@ -934,6 +987,14 @@
 +    // No transfer while preparing the common starting state. The batch
 +    // barrier also applies to standalone, two-thread O3 (vmtSlots == 0).
 +    const uint32_t roiStart;
++    const bool ksim;
++    struct Slice {
++        Addr entry = 0, stop = 0, resume = 0;
++        uint64_t budget = 0, hit = 0, seen = 0;
++        uint64_t path = 14695981039346656037ULL;
++    };
++    std::array<Slice, MaxThreads> slices;
++    void setupKsim(const BaseO3CPUParams &p);
 +    bool roiLive = false;
 +    bool releasePending = false;
 +    unsigned starts = 0;
@@ -943,7 +1004,7 @@
 +    void roiTick();
 +    void commitMarker(const DynInstPtr &inst);
 +
-+    enum State { Ready, Running, Draining, Waiting, Reserved, Parked, Finished };
++    enum State { Ready, Running, Draining, Waiting, Reserved, Parked, Finishing, Finished };
 +    struct Context {
 +        State state = Ready;
 +        int slot = -1;
@@ -1006,7 +1067,7 @@
 +#endif
 --- /dev/null
 +++ b/src/cpu/o3/vmt_roi.cc
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,248 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +// Paired, in-band AArch64 markers for deterministic multi-process SE slices.
 +#include "cpu/o3/vmt.hh"
@@ -1016,6 +1077,9 @@
 +#include "cpu/o3/cpu.hh"
 +#include "cpu/o3/dyn_inst.hh"
 +#include "sim/full_system.hh"
++#include "sim/process.hh"
++#include "params/BaseO3CPU.hh"
++#include "params/Process.hh"
 +#include "sim/sim_exit.hh"
 +
 +namespace gem5
@@ -1058,7 +1122,9 @@
 +bool
 +VMT::isMarker(const StaticInstPtr &inst) const
 +{
-+    if (!inst->isPseudo())
++    // In slice mode match the actual A64 word even when a decoder
++    // build did not classify the original instruction as IsPseudo.
++    if (!ksim && !inst->isPseudo())
 +        return false;
 +    const ArmISA::ExtMachInst emi = inst->getEMI();
 +    const uint32_t word = emi;
@@ -1090,6 +1156,13 @@
 +    const uint32_t word = inst->staticInst->getEMI();
 +    const Addr pc = inst->pcState().instAddr();
 +    const uint64_t insts = cpu->commitStats[tid]->numInsts.value();
++    if (ksim) {
++        const auto &s = slices[tid];
++        fatal_if(!roiLive && (pc != s.entry || insts != 0),
++                 "KSIM T%u first marker must retire at entry %#x", tid, s.entry);
++        fatal_if(roiLive && word != roiStart && (s.stop || s.budget),
++                 "KSIM T%u reached a reset before the declared boundary", tid);
++    }
 +    fatal_if((word == roiStart) == roiLive,
 +             "ROI T%u unexpected %s marker at PC %#x (expected %s)",
 +             tid, word == roiStart ? "START" : "END", pc,
@@ -1110,6 +1183,8 @@
 +        lastStart = cpu->curCycle();
 +    } else {
 +        fatal_if(insts == 0, "ROI T%u empty region", tid);
++        if (ksim)
++            inform("VMT_KSIM PATH tid=%u path=%#x", tid, slices[tid].path);
 +        if (++ends == logical)
 +            exitSimLoop("VMT ROI complete");
 +    }
@@ -1153,6 +1228,91 @@
 +    }
 +    roiLive = true;
 +}
++
++void
++VMT::setupKsim(const BaseO3CPUParams &p)
++{
++    fatal_if(roiStart != Dump || logical != p.workload.size(),
++             "KSIM requires entry dump markers and independent workloads");
++    for (unsigned i = 0; i < logical; ++i) {
++        const auto &pp =
++            static_cast<const ProcessParams &>(p.workload[i]->params());
++        const auto &win = pp.ksimWindow;
++        fatal_if(win.size() != 5 || !win[0] || (win[1] && win[2]) ||
++                 bool(win[2]) != bool(win[3]),
++                 "Invalid KSIM measurement window for T%u", i);
++        auto &s = slices[i];
++        s.entry = win[0];
++        s.budget = win[1];
++        s.stop = win[2];
++        s.hit = win[3];
++        s.resume = win[4];
++        inform("VMT_KSIM CONFIG tid=%u entry=%#x budget=%llu stop=%#x "
++               "hit=%llu resume=%#x", i, s.entry, s.budget, s.stop,
++               s.hit, s.resume);
++    }
++}
++
++bool
++VMT::sliceBoundary(const DynInstPtr &inst, PCStateBase &next)
++{
++    const ThreadID tid = inst->threadNumber;
++    auto &s = slices[tid];
++    if (isMarker(inst->staticInst)) {
++        // A recorded resume PC is an explicit part of the supplied state.
++        // Never derive a control transfer from a byte match in the file.
++        if (!roiLive && s.resume)
++            next.set(s.resume);
++        return false;
++    }
++    if (!roiLive || (inst->isMicroop() && !inst->isLastMicroop()))
++        return false;
++
++    const Addr pc = inst->pcState().instAddr();
++    const uint64_t count = cpu->commitStats[tid]->numInsts.value();
++    if (count == 1) {
++        const Addr expected = s.resume ? s.resume : s.entry + 4;
++        fatal_if(pc != expected,
++                 "KSIM T%u resumed at %#x, expected %#x", tid, pc, expected);
++        inform("VMT_KSIM FIRST tid=%u tick=%llu pc=%#x", tid, curTick(), pc);
++    }
++    // Cheap deterministic check for different dynamic instruction streams.
++    // Each architectural instruction contributes exactly once, after commit.
++    s.path = (s.path ^ pc) * 1099511628211ULL;
++    const auto word = uint32_t(inst->staticInst->getEMI());
++    s.path = (s.path ^ word) * 1099511628211ULL;
++    fatal_if(word == 0x14000000 && pc != s.stop,
++             "KSIM T%u reached a self-branch at %#x before the boundary, "
++             "refusing to count the spin loop as work", tid, pc);
++    if (!s.budget && !s.stop)
++        return false;
++    if (s.budget) {
++        if (count < s.budget)
++            return false;
++        panic_if(count != s.budget, "KSIM T%u missed commit budget", tid);
++    } else if (pc != s.stop || ++s.seen != s.hit) {
++        return false;
++    }
++
++    auto &ctx = context[tid];
++    panic_if(ctx.state != Running, "KSIM T%u finished outside a slot", tid);
++    if (enabled()) {
++        auto &owner = slot[ctx.slot];
++        panic_if(owner.owner != tid || owner.next != InvalidThreadID,
++                 "KSIM T%u has an invalid slot at the boundary", tid);
++        ctx.state = Finishing;
++        owner.started = now;
++    } else {
++        ctx.state = Finished;
++    }
++    inform("VMT_KSIM STOP tid=%u tick=%llu pc=%#x by=%s hits=%llu "
++           "insts=%llu path=%#x", tid, curTick(), pc,
++           s.budget ? "insts" : "pc", s.seen, count, s.path);
++    if (++ends == logical)
++        exitSimLoop("VMT ROI complete");
++    return true;
++}
++
 +
 +} // namespace o3
 +} // namespace gem5
@@ -1635,6 +1795,117 @@
      Addr uninitialized = phdr.p_memsz - phdr.p_filesz;
      if (uninitialized) {
          // There may be parts of a segment which aren't included in the
+--- a/src/sim/Process.py
++++ b/src/sim/Process.py
+@@ -70,6 +70,9 @@
+     cmd = VectorParam.String("command line (executable plus arguments)")
+     env = VectorParam.String([], "environment settings")
+     cwd = Param.String(getcwd(), "current working directory")
++    ksimWindow = VectorParam.UInt64([], "Entry, instruction count, stop PC, hit number, resume PC")
++    ksimMaps = VectorParam.UInt64([], "File offset, VA and length for additional raw slice ranges")
++    ksimRegs = VectorParam.UInt64([], "Initial scalar register index/value pairs")
+     simpoint = Param.UInt64(0, "simulation point at which to start simulation")
+     drivers = VectorParam.EmulatedDriver([], "Available emulated drivers")
+     release = Param.String("5.1.0", "Linux kernel uname release")
+--- /dev/null
++++ b/src/arch/arm/ksim_restore.hh
+@@ -0,0 +1,75 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// Optional scalar state and raw file ranges for entry-marked SE snapshots.
++#ifndef __ARCH_ARM_KSIM_RESTORE_HH__
++#define __ARCH_ARM_KSIM_RESTORE_HH__
++
++#include <algorithm>
++#include <array>
++#include <fstream>
++
++#include "arch/arm/regs/int.hh"
++#include "arch/arm/regs/misc.hh"
++#include "base/logging.hh"
++#include "cpu/thread_context.hh"
++#include "mem/page_table.hh"
++#include "mem/se_translating_port_proxy.hh"
++#include "params/Process.hh"
++#include "sim/process.hh"
++
++namespace gem5
++{
++
++inline void
++restoreKsim(Process &proc, ThreadContext *tc, const ProcessParams &p)
++{
++    const auto &maps = p.ksimMaps;
++    const auto &regs = p.ksimRegs;
++    fatal_if(maps.size() % 3 || regs.size() % 2, "Invalid KSIM state");
++    if (!maps.empty()) {
++        std::ifstream file(proc.progName(), std::ios::binary | std::ios::ate);
++        fatal_if(!file || file.tellg() < 0, "Cannot read KSIM executable");
++        const uint64_t length = file.tellg();
++        std::array<char, 65536> buffer;
++        auto &pt = *proc.pTable;
++        for (size_t i = 0; i < maps.size(); i += 3) {
++            const uint64_t offset = maps[i], size = maps[i + 2];
++            const Addr va = maps[i + 1];
++            fatal_if(!size || offset > length || size > length - offset ||
++                     va >= (1ULL << 48) || size > (1ULL << 48) - va,
++                     "Invalid KSIM file range at %#x", va);
++            for (Addr page = pt.pageAlign(va); page < va + size;
++                 page += pt.pageSize()) {
++                fatal_if(pt.lookup(page),
++                         "KSIM page %#x overlaps an existing mapping", page);
++            }
++            // Same per-process translating proxy as the normal SE loader.
++            file.seekg(offset);
++            for (uint64_t done = 0; done < size; ) {
++                const auto n = std::min<uint64_t>(buffer.size(), size - done);
++                fatal_if(!file.read(buffer.data(), n), "Short KSIM file read");
++                proc.initVirtMem->writeBlob(va + done, buffer.data(), n);
++                done += n;
++            }
++            inform("VMT_KSIM MAP pid=%u va=%#x offset=%#x bytes=%llu",
++                   proc.pid(), va, offset, size);
++        }
++    }
++    for (size_t i = 0; i < regs.size(); i += 2) {
++        const auto idx = regs[i];
++        const RegVal value = regs[i + 1];
++        if (idx < 31)
++            tc->setReg(ArmISA::int_reg::x(idx), value);
++        else if (idx == 31)
++            tc->setReg(ArmISA::int_reg::Sp0, value);
++        else if (idx == 32)
++            tc->setMiscReg(ArmISA::MISCREG_NZCV, value);
++        else if (idx == 33)
++            tc->setMiscReg(ArmISA::MISCREG_TPIDR_EL0, value);
++        else
++            fatal("Unsupported KSIM register %u", idx);
++    }
++}
++
++} // namespace gem5
++
++#endif // __ARCH_ARM_KSIM_RESTORE_HH__
+--- a/src/arch/arm/process.cc
++++ b/src/arch/arm/process.cc
+@@ -40,6 +40,7 @@
+ 
+ #include "arch/arm/process.hh"
+ 
++#include "arch/arm/ksim_restore.hh"
+ #include "arch/arm/page_size.hh"
+ #include "arch/arm/regs/cc.hh"
+ #include "arch/arm/regs/misc.hh"
+@@ -144,6 +145,10 @@
+         fpexc.en = 1;
+         tc->setMiscReg(MISCREG_FPEXC, fpexc);
+     }
++    // AArch64 EL0 must already be selected when flattening X register IDs.
++    const auto &ks = static_cast<const ProcessParams &>(params());
++    if (!ks.ksimWindow.empty())
++        restoreKsim(*this, system->threads[contextIds.at(0)], ks);
+ }
+ 
+ uint32_t
 --- a/src/arch/arm/ArmMMU.py
 +++ b/src/arch/arm/ArmMMU.py
 @@ -98,6 +98,16 @@

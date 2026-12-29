@@ -27,7 +27,8 @@ def simulate(parent, inputs, *flags, fail=False, ticks=50_000_000_000):
         html = (output / "report.html").read_bytes()
         subprocess.run([sys.executable, "-B", str(ROOT / "runner/report.py"), str(output)], check=True)
         assert html == (output / "report.html").read_bytes()
-        assert "ROI 指令" in html.decode() and "进程自然退出" not in html.decode()
+        label = "窗口指令" if "--ksim" in flags else "ROI 指令"
+        assert label in html.decode() and "进程自然退出" not in html.decode()
     return output, pairs
 
 

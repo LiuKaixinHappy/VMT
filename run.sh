@@ -8,6 +8,11 @@ Usage: ./run.sh WORKLOAD_DIR [4|8|4,8|4 8] [--roi]
        ./run.sh /path/to/my-elfs 4   # SMT2 reference + FIFO4 + VMT4
        ./run.sh workloads 4 8        # both matched comparisons
        ./run.sh tests/roi 4 8 --roi  # 0xff410110 to 0xff400110, no exit required
+       ./run.sh DIR 4 8 --ksim --insts N   # retire N instructions per process after entry
+       ./run.sh DIR 4 8 --ksim --end-pc PC [--end-hits K]  # inclusive, default K=1
+       ./run.sh tests/ksim 4 8 --ksim      # per-ELF ksim.json
+--ksim requires 0xff410110 at the ELF entry. Use a known boundary or ksim.json.
+Inspect a file or folder with python3 scripts/inspect_ksim.py PATH.
 --roi=reset-dump reverses the two markers. Default without --roi: Linux exit(0).
 4 and 8 count logical processes on one two-slot ARM O3 core.
 Input: batches.json or a directory of static Linux AArch64 ELF programs.
@@ -19,14 +24,31 @@ fail() { printf 'run.sh: %s\n' "$*" >&2; exit 2; }
 if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then usage; exit 0; fi
 roi="${VMT_ROI:-0}"
 positional=()
-for arg in "$@"; do
+ksim=0
+slice_args=()
+while [[ $# -gt 0 ]]; do
+    arg="$1"
+    shift
     case "$arg" in
         --roi|--roi=dump-reset) roi=1 ;;
         --roi=reset-dump) roi=reset-dump ;;
         --roi=*) fail "Expected --roi or --roi=reset-dump" ;;
+        --ksim) ksim=1 ;;
+        --insts|--end-pc|--end-hits)
+            [[ $# -gt 0 ]] || fail "Missing value for $arg"
+            slice_args+=("$arg" "$1")
+            shift ;;
+        --insts=*|--end-pc=*|--end-hits=*) slice_args+=("$arg") ;;
+        --*) fail "Unknown option $arg. See ./run.sh --help." ;;
         *) positional+=("$arg") ;;
     esac
 done
+if [[ "$ksim" == 1 ]]; then
+    [[ "$roi" != reset-dump ]] || fail "--ksim requires dump at entry"
+    roi=1
+elif [[ ${#slice_args[@]} -gt 0 ]]; then
+    fail "Use --ksim with --insts or --end-pc"
+fi
 case "$roi" in
     0) start=0 ;;
     1|dump-reset) start=0xff410110 ;;
@@ -59,6 +81,10 @@ make_output() {
 options=(--sizes "$sizes" --workers "$workers" --max-ticks "$ticks" --timeout "$timeout_s")
 if [[ "$start" != 0 ]]; then
     options+=(--roi-start "$start")
+fi
+if [[ "$ksim" == 1 ]]; then
+    options+=(--ksim)
+    if [[ ${#slice_args[@]} -gt 0 ]]; then options+=("${slice_args[@]}"); fi
 fi
 if [[ -n "${VMT_GEM5:-}" ]]; then
     [[ -f "$VMT_GEM5" && -x "$VMT_GEM5" ]] || fail 'VMT_GEM5 must point to a patched executable'

@@ -1,0 +1,15 @@
+{
+  "slices": {
+    "count.elf": {"instructions": 385},
+    "pc.elf": {"end_pc": "0x401280", "end_hits": 97},
+    "chase.elf": {"instructions": 771},
+    "saved.elf": {
+      "end_marker": true,
+      "maps": [{"offset": "0x5000", "vaddr": "0x7f12345000", "size": 80}],
+      "registers": {
+        "x0": 85, "x1": 86, "x16": "0x7f12345000", "x30": "0xabc",
+        "sp": "0x600", "nzcv": "0x40000000", "tpidr_el0": "0x321"
+      }
+    }
+  }
+}

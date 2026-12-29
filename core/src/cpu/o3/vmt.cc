@@ -81,10 +81,12 @@ VMT::VMT(CPU *c, const BaseO3CPUParams &p)
                            uint64_t(p.commitToFetchDelay)})),
       robBudget(p.numROBEntries), lqBudget(p.LQEntries),
       sqBudget(p.SQEntries),
-      roiStart(p.vmtRoiStart), stats(c, p.numThreads)
+      roiStart(p.vmtRoiStart), ksim(p.vmtKsim), stats(c, p.numThreads)
 {
     if (roiEnabled())
         setupRoi();
+    if (ksim)
+        setupKsim(p);
     if (!enabled())
         return;
     fatal_if(FullSystem || slots > logical || logical > MaxThreads ||
@@ -275,6 +277,21 @@ void
 VMT::service(unsigned idx)
 {
     auto &s = slot[idx];
+    // A count/PC boundary may still have younger work in flight. The
+    // departing context retains the slot until its real squash has drained.
+    if (ksim && s.owner != InvalidThreadID &&
+        context[s.owner].state == Finishing) {
+        const ThreadID tid = s.owner;
+        if (now - s.started <= drainGuard + 1 || !cpu->rob.isEmpty(tid) ||
+            cpu->iew.instQueue.getCount(tid) ||
+            cpu->iew.ldstQueue.getCount(tid)) {
+            ++stats.drainSlotCycles;
+            return;
+        }
+        context[tid].slot = -1;
+        context[tid].state = Finished;
+        s = Slot{};
+    }
     if (s.owner == InvalidThreadID) {
         const ThreadID tid = takeReady();
         if (tid != InvalidThreadID) {

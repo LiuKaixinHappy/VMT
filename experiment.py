@@ -61,6 +61,13 @@ if a.roi_start:
     if not a.batch or not hasattr(s.cpu,"vmtRoiStart"):
         raise RuntimeError("ROI requires --batch and the ROI-capable gem5 build. Rebuild custom images.")
     s.cpu.vmtRoiStart=a.roi_start
+ksim=any("ksim" in jobs[key] for key in keys)
+if ksim:
+    if not a.batch or not all("ksim" in jobs[key] for key in keys) or a.roi_start!=0xff410110:
+        raise ValueError("All ksim tasks need entry dump and an explicit measurement window")
+    if not hasattr(s.cpu,"vmtKsim"):
+        raise RuntimeError("Old gem5 without vmtKsim. Unset VMT_GEM5/VMT_NATIVE_IMAGE or rebuild with ./build.sh vmt")
+    s.cpu.vmtKsim=True
 if a.mode!="smt":
     s.cpu.vmtSlots=2
     s.cpu.vmtMissCycles=0 if a.mode=="fifo" else a.miss
@@ -104,6 +111,9 @@ def make_process(i,j,b):
     if a.distinct_argv:
         args=["x"*(48*(i+1))]
     kwargs={}
+    if ksim:
+        state=cfg["ksim"]
+        kwargs.update(ksimWindow=state["window"], ksimMaps=state["maps"], ksimRegs=state["regs"])
     if a.batch:
         kwargs["errout"]=str(out/(j+".stderr"))
         kwargs["cwd"]=cfg["cwd"]
@@ -131,6 +141,9 @@ if a.roi_start:
 print("END",m5.curTick(),event.getCause(),event.getCode(),flush=True)
 if a.roi_start:
     if event.getCause()!="VMT ROI complete" or event.getCode():
+        if ksim:
+            raise RuntimeError(f"Missing ksim STOP/END before {event.getCause()} at tick {m5.curTick()}. "
+                               "Check the declared instruction budget, PC/hit count or snapshot state.")
         raise RuntimeError(f"Missing ROI END before {event.getCause()} at tick {m5.curTick()}")
 elif "last active thread context" not in event.getCause() or event.getCode():
     raise RuntimeError("unexpected simulation termination")

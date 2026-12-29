@@ -15,12 +15,13 @@ import sys
 from tempfile import TemporaryDirectory
 
 from workloads import require, digest, load_suite
+from ksim import DUMP, configure
 from validate import ROI_WORDS, audit, matched
 from report import report
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "experiment.py"
-RELEASE = "c30198ad20ea6c820b7d2e86b46316e5df42b9aa369de2146831b5fc3dd22ca8"
+RELEASE = "630fab74d84ca32b65fc1ffeb1872b31705681c3f75e48d13b09f7dffe068ad4"
 COMMON = ["--tlb", "tagged", "--l2", "256", "--latency", "50", "--dtlb", "64",
           "--walk", "40", "--miss", "32", "--switch", "0", "--asid", "2",
           "--rms", "cache", "--lanes", "2"]
@@ -81,7 +82,8 @@ def measure(name, tasks, folder, sim, opt):
             row["runs"][tag] = run
             print(f"{name}  {tag:>6}  {run['cycles']:>12,} cycles  "
                   f"{run['switches']:>8,} swaps" +
-                  (f"  {run['insts']:,} ROI instructions" if opt.roi_start else ""), flush=True)
+                  (f"  {run['insts']:,} window instructions" if opt.ksim else
+                   f"  {run['insts']:,} ROI instructions" if opt.roi_start else ""), flush=True)
         except (ValueError, RuntimeError, OSError, KeyError, subprocess.TimeoutExpired) as error:
             message = str(error)
             row["errors"][tag] = message
@@ -105,8 +107,18 @@ def run(opt):
     opt.inputs, opt.output = opt.inputs.resolve(), opt.output.resolve()
     require(not any(opt.output.iterdir()), "choose an empty output directory")
     plan, descriptions = load_suite(opt.inputs, max(opt.sizes))
+    if opt.ksim:
+        require(opt.roi_start in (0, DUMP), "--ksim requires 0xff410110 at entry")
+        opt.roi_start = DUMP
+        configure(opt.inputs, plan, opt.insts, opt.end_pc, opt.end_hits)
+    else:
+        require(all(v is None for v in (opt.insts, opt.end_pc, opt.end_hits)),
+                "slice options require --ksim")
     print(f"Loaded {len(plan)} workloads, N={opt.sizes}, each using 1 ArmO3CPU / 2 slots.")
-    if opt.roi_start:
+    if opt.ksim:
+        print("ksim: 0xff410110 at ELF entry, common barrier, per-process commit boundaries. "
+              "See raw/*/workload.json for exact rules.")
+    elif opt.roi_start:
         print(f"ROI {opt.roi_start:#x} -> {ROI_WORDS[opt.roi_start]:#x}. "
               "Common start barrier, last committed end, no Linux exit required.")
     raw = opt.output / "raw"
@@ -116,7 +128,10 @@ def run(opt):
                     config_sha256=digest(SCRIPT), sizes=opt.sizes, clock_ghz=2, slots=2,
                     workers=opt.workers, max_ticks=opt.max_ticks, timeout_s=opt.timeout,
                     common_flags=COMMON, stride_lines=7)
-        if opt.roi_start:
+        if opt.ksim:
+            meta.update(ksim=True, roi_start=DUMP, roi_end=None,
+                        measurement="ksim_barrier_to_last_boundary")
+        elif opt.roi_start:
             meta.update(roi_start=opt.roi_start, roi_end=ROI_WORDS[opt.roi_start],
                         measurement="roi_barrier_to_last_end")
         write_json(opt.output / "settings.json", meta)
@@ -128,7 +143,7 @@ def run(opt):
                 indexed[futures[future]] = future.result()
         rows = [indexed[k] for k in sorted(indexed)]
     write_json(opt.output/"results.json", dict(settings=meta, results=rows, descriptions=descriptions))
-    report(opt.output, rows, opt.sizes, descriptions=descriptions, roi_start=opt.roi_start)
+    report(opt.output, rows, opt.sizes, descriptions=descriptions, roi_start=opt.roi_start, ksim=opt.ksim)
     return 1 if any(r["errors"] for r in rows) else 0
 
 
@@ -145,6 +160,11 @@ def parse():
     p.add_argument("--max-ticks", type=int, default=50_000_000_000)
     p.add_argument("--roi-start", type=lambda word: int(word, 0), default=0,
                    choices=(0, *ROI_WORDS))
+    p.add_argument("--ksim", action="store_true")
+    stop = p.add_mutually_exclusive_group()
+    stop.add_argument("--insts")
+    stop.add_argument("--end-pc")
+    p.add_argument("--end-hits")
     return p.parse_args()
 
 
