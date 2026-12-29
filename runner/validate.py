@@ -18,11 +18,13 @@ KSIM_STOP = re.compile(r"\bVMT_KSIM STOP tid=(\d+) tick=(\d+) pc=(0x[0-9a-f]+) "
                        r"by=(insts|pc) hits=(\d+) insts=(\d+) path=(0x[0-9a-f]+|0)\s*$", re.M)
 KSIM_PATH = re.compile(r"\bVMT_KSIM PATH tid=(\d+) path=(0x[0-9a-f]+|0)\s*$", re.M)
 KSIM_FIRST = re.compile(r"\bVMT_KSIM FIRST tid=(\d+) tick=(\d+) pc=(0x[0-9a-f]+)\s*$", re.M)
+KSIM_PRE = re.compile(r"\bVMT_KSIM PRE tid=(\d+) tick=(\d+) pc=(0x[0-9a-f]+)\s*$", re.M)
+KSIM_ENTRY = re.compile(r"\bVMT_KSIM ENTRY tid=(\d+) tick=(\d+) pc=(0x[0-9a-f]+)\s*$", re.M)
 KSIM_MAP = re.compile(r"\bVMT_KSIM MAP pid=(\d+) va=(0x[0-9a-f]+) offset=(0x[0-9a-f]+|0) "
                       r"bytes=(\d+)\s*$", re.M)
 
 
-def roi_window(log, n, start, final_tick, ticks, period, windows=None):
+def roi_window(log, n, start, final_tick, ticks, period, windows=None, launches=None):
     """Validate actual retirements, not instruction bytes present in the ELF."""
     require(start in ROI_WORDS, "unsupported ROI start word")
     barriers = ROI_BARRIER.findall(log)
@@ -33,6 +35,15 @@ def roi_window(log, n, start, final_tick, ticks, period, windows=None):
             "ROI tick interval is inconsistent with the reset")
     require(not EXIT.search(log), "Linux process exit before ROI completion")
     events = [(m.start(), *m.groups(), None, None) for m in ROI_MARK.finditer(log)]
+    if launches is not None:
+        require(windows and len(launches) == n, "invalid ksim launch metadata")
+    pre = {}
+    for tid, tick, pc in KSIM_PRE.findall(log):
+        require(launches and int(tid) not in pre, "unexpected or duplicate ksim prelude")
+        pre[int(tid)] = int(tick), pc
+    for match in KSIM_ENTRY.finditer(log):
+        require(launches, "unexpected ksim markerless entry")
+        events.append((match.start(), "ENTRY", *match.groups(), None, "0", None, None))
     paths = {}
     first = {}
     for tid, tick, pc in KSIM_FIRST.findall(log):
@@ -49,7 +60,7 @@ def roi_window(log, n, start, final_tick, ticks, period, windows=None):
         events.append((match.start(), kind, tid, tick, pc, None, count, int(hits), path))
     events.sort()
     require(len(events) == 2*n, "expected one START and one verified boundary per process")
-    require([e[1] == "START" for e in events] == [True] * n + [False] * n,
+    require([e[1] in ("START", "ENTRY") for e in events] == [True] * n + [False] * n,
             "ROI boundaries do not bracket a common start barrier")
     stamps = [int(event[3]) for event in events]
     require(stamps == sorted(stamps), "out-of-order ROI marker ticks")
@@ -61,15 +72,33 @@ def roi_window(log, n, start, final_tick, ticks, period, windows=None):
         proc = data[tid]
         if windows:
             entry, budget, stop, target, resume = windows[tid]
-        if kind == "START":
-            require(not proc and int(word, 16) == start and 0 < tick < barrier,
+        if kind in ("START", "ENTRY"):
+            markerless = kind == "ENTRY"
+            require(not proc and tick < barrier and
+                    (tick == 0 if markerless else int(word, 16) == start and tick > 0),
                     f"wrong or duplicate ROI START T{tid}")
             if windows:
-                require(int(pc, 16) == entry and count == 0, f"ksim T{tid} did not start at ELF entry")
+                launch = launches[tid] if launches else {}
+                entry_word = launch.get("entry_word", start)
+                require(markerless == launch.get("start_at_entry", False), f"ksim start mode T{tid}")
+                if markerless or entry_word == start:
+                    require(int(pc, 16) == entry and count == 0, f"ksim T{tid} did not start at ELF entry")
+                    require(not markerless or (not resume and entry_word not in ROI_WORDS),
+                            f"invalid markerless ksim T{tid}")
+                else:
+                    require(tid in pre and count > 0 and int(pc, 16) != entry,
+                            f"missing ksim launcher instructions T{tid}")
+                    pre_tick, pre_pc = pre.pop(tid)
+                    require(int(pre_pc, 16) == entry and 0 < pre_tick <= tick and pre_tick % period == 0,
+                            f"wrong ksim launcher T{tid}")
                 first_tick, first_pc = first[tid]
-                require(int(first_pc, 16) == (resume or entry + 4)
+                expected = entry if markerless else (resume or int(pc, 16) + 4)
+                require(int(first_pc, 16) == expected
                         and barrier < first_tick and first_tick % period == 0, f"wrong ksim resume T{tid}")
                 proc["resume_pc"] = first_pc
+                if "entry_word" in launch:
+                    proc.update(elf_entry_pc=hex(entry), entry_word=f"{entry_word:#010x}",
+                                start_kind="entry" if markerless else "marker")
             proc.update(roi_start_tick=tick, roi_start_pc=pc, pre_insts=count)
         else:
             require("roi_start_tick" in proc and "roi_end_tick" not in proc
@@ -90,11 +119,13 @@ def roi_window(log, n, start, final_tick, ticks, period, windows=None):
                 proc.update(stop_kind=kind, stop_hits=hits, path=path)
             proc.update(roi_end_tick=tick, roi_end_pc=pc, insts=count)
     require(not paths, "unexpected ksim path records")
+    require(not pre, "unexpected ksim launcher records")
     require(all("roi_end_tick" in p for p in data)
             and max(p["roi_end_tick"] for p in data) == final_tick,
             "incomplete process batch at final tick")
     paired = not windows or all(p["stop_kind"] == "marker" for p in data)
-    return dict(roi_start=hex(start), roi_end=hex(ROI_WORDS[start]) if paired else None,
+    marked = not any(p.get("start_kind") == "entry" for p in data)
+    return dict(roi_start=hex(start) if marked else None, roi_end=hex(ROI_WORDS[start]) if paired else None,
                 barrier_tick=barrier, final_tick=final_tick), data
 
 
@@ -116,7 +147,9 @@ def audit(out: Path, batch: list, mode: str, roi_start=0):
         for i, (job, proc) in enumerate(zip(batch, c["workload"])):
             ks = job["ksim"]
             require(proc["ksimWindow"] == ks["window"] and proc["ksimMaps"] == ks["maps"]
-                    and proc["ksimRegs"] == ks["regs"], f"wrong ksim window or state T{i}")
+                    and proc["ksimRegs"] == ks["regs"]
+                    and proc.get("ksimStartAtEntry", False) == ks.get("start_at_entry", False),
+                    f"wrong ksim window or state T{i}")
     extra = n - 2
     registers = {"Int":320 + 42*extra, "Float":320, "Vec":320 + 44*extra,
                  "VecPred":128 + 18*extra, "Mat":8 + extra, "CC":1600 + 6*extra}
@@ -182,7 +215,8 @@ def audit(out: Path, batch: list, mode: str, roi_start=0):
         # program run the first CPU tick at time zero is counted as well.
         require(ticks == cycles * period, "inconsistent ROI cycle count")
         windows = [p["ksim"]["window"] for p in batch] if ksim else None
-        window, marks = roi_window(log, n, roi_start, stat("finalTick"), ticks, period, windows)
+        launches = [p["ksim"] for p in batch] if ksim else None
+        window, marks = roi_window(log, n, roi_start, stat("finalTick"), ticks, period, windows, launches)
     else:
         require(ticks == (cycles - 1) * period, "inconsistent core cycle counter")
         require(END.findall(log) == [str(ticks)], "abnormal simulation end or tick budget reached")
@@ -265,10 +299,12 @@ def matched(a, b):
     require(a.get("roi_start") == b.get("roi_start") and a.get("roi_end") == b.get("roi_end")
             and a.get("barrier_tick") == b.get("barrier_tick"), "different FIFO/VMT ROI setup")
     fields = ("pid","program","elf_sha256","stdout_sha256","stderr_sha256","insts")
-    if a.get("roi_start"):
+    if "roi_start" in a:
         fields += ("roi_start_pc","roi_end_pc","roi_start_tick","pre_insts")
     if any("stop_kind" in p for run in (a, b) for p in run["processes"]):
         fields += ("resume_pc","stop_kind","stop_hits","path")
+    if any("start_kind" in p for run in (a, b) for p in run["processes"]):
+        fields += ("elf_entry_pc","entry_word","start_kind")
     for left, right in zip(a["processes"],b["processes"]):
         for k in fields:
             require(k in left and k in right and left[k] == right[k],

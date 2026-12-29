@@ -87,9 +87,14 @@ VMT::commitMarker(const DynInstPtr &inst)
     const Addr pc = inst->pcState().instAddr();
     const uint64_t insts = cpu->commitStats[tid]->numInsts.value();
     if (ksim) {
-        const auto &s = slices[tid];
-        fatal_if(!roiLive && (pc != s.entry || insts != 0),
-                 "KSIM T%u first marker must retire at entry %#x", tid, s.entry);
+        auto &s = slices[tid];
+        if (!roiLive) {
+            // A launcher can retire arbitrary work before its START. Only
+            // the marker that actually commits defines the resume address.
+            fatal_if(s.fromEntry || (!insts && pc != s.entry),
+                     "KSIM T%u invalid first marker at %#x", tid, pc);
+            s.start = pc;
+        }
         fatal_if(roiLive && word != roiStart && (s.stop || s.budget),
                  "KSIM T%u reached a reset before the declared boundary", tid);
     }
@@ -163,7 +168,7 @@ void
 VMT::setupKsim(const BaseO3CPUParams &p)
 {
     fatal_if(roiStart != Dump || logical != p.workload.size(),
-             "KSIM requires entry dump markers and independent workloads");
+             "KSIM requires the dump START convention and independent workloads");
     for (unsigned i = 0; i < logical; ++i) {
         const auto &pp =
             static_cast<const ProcessParams &>(p.workload[i]->params());
@@ -177,6 +182,16 @@ VMT::setupKsim(const BaseO3CPUParams &p)
         s.stop = win[2];
         s.hit = win[3];
         s.resume = win[4];
+        s.fromEntry = pp.ksimStartAtEntry;
+        if (s.fromEntry) {
+            fatal_if(s.resume, "KSIM T%u cannot redirect a markerless start", i);
+            // There is no synthetic instruction, so the first real one will
+            // be fetched, executed and counted after the common barrier.
+            context[i].state = Parked;
+            ++starts;
+            inform("VMT_KSIM ENTRY tid=%u tick=%llu pc=%#x", i, curTick(),
+                   s.entry);
+        }
         inform("VMT_KSIM CONFIG tid=%u entry=%#x budget=%llu stop=%#x "
                "hit=%llu resume=%#x", i, s.entry, s.budget, s.stop,
                s.hit, s.resume);
@@ -195,13 +210,26 @@ VMT::sliceBoundary(const DynInstPtr &inst, PCStateBase &next)
             next.set(s.resume);
         return false;
     }
-    if (!roiLive || (inst->isMicroop() && !inst->isLastMicroop()))
+    if (inst->isMicroop() && !inst->isLastMicroop())
         return false;
 
     const Addr pc = inst->pcState().instAddr();
+    const auto word = uint32_t(inst->staticInst->getEMI());
     const uint64_t count = cpu->commitStats[tid]->numInsts.value();
+    if (!roiLive) {
+        if (count == 1) {
+            fatal_if(pc != s.entry, "KSIM T%u launched at %#x, expected %#x",
+                     tid, pc, s.entry);
+            inform("VMT_KSIM PRE tid=%u tick=%llu pc=%#x", tid, curTick(), pc);
+        }
+        fatal_if(word == 0x14000000,
+                 "KSIM T%u reached a self-branch at %#x before START. "
+                 "Use --start-at-entry only for an unmarked slice", tid, pc);
+        return false;
+    }
     if (count == 1) {
-        const Addr expected = s.resume ? s.resume : s.entry + 4;
+        const Addr expected = s.fromEntry ? s.entry :
+            (s.resume ? s.resume : s.start + 4);
         fatal_if(pc != expected,
                  "KSIM T%u resumed at %#x, expected %#x", tid, pc, expected);
         inform("VMT_KSIM FIRST tid=%u tick=%llu pc=%#x", tid, curTick(), pc);
@@ -209,7 +237,6 @@ VMT::sliceBoundary(const DynInstPtr &inst, PCStateBase &next)
     // Cheap deterministic check for different dynamic instruction streams.
     // Each architectural instruction contributes exactly once, after commit.
     s.path = (s.path ^ pc) * 1099511628211ULL;
-    const auto word = uint32_t(inst->staticInst->getEMI());
     s.path = (s.path ^ word) * 1099511628211ULL;
     fatal_if(word == 0x14000000 && pc != s.stop,
              "KSIM T%u reached a self-branch at %#x before the boundary, "

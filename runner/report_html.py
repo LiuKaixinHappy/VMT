@@ -119,7 +119,13 @@ def ksim_boundaries(row):
                 rule = f'第 {show(p["stop_hits"])} 次提交 {last} 时停止'
             else:
                 rule = f'在 {last} 提交 0xff400110 后停止'
-            text = (f'{p["program"]}　入口 {p["roi_start_pc"]}，从 {p["resume_pc"]} 恢复，'
+            entry = p.get("elf_entry_pc", p["roi_start_pc"])
+            if p.get("start_kind") == "entry":
+                launch = "从入口首条指令开始计数"
+            else:
+                launch = (f'先执行 {show(p["pre_insts"])} 条启动指令，' if p["pre_insts"] else "")
+                launch += f'在 {p["roi_start_pc"]} 提交 START，从 {p["resume_pc"]} 开始计数'
+            text = (f'{p["program"]}　ELF 入口 {entry}，{launch}，'
                     f'{rule}。共 {show(p["insts"])} 条，路径指纹 {p["path"]}。')
             if text not in seen:
                 traces.append(f'<p>{escape(text)}</p>')
@@ -290,17 +296,21 @@ def render(dest, pairs, errors, results, descriptions, roi_start=0, ksim=False):
             for e in errors) + '</section>'
     fields = report_fields(roi_start, ksim)
     if ksim:
-        scope = ('<p class="roi"><strong>ksim 切片窗口</strong>　所有进程在 ELF 入口提交 '
-                 '<code>0xff410110</code> 后统一计时，最后一个进程到达指定终点时停止。'
-                 '按指令数或 PC 截取的结果仅适用于该窗口。<a href="#loads">查看各切片终点</a></p>')
+        scope = ('<p class="roi"><strong>ksim 切片窗口</strong>　默认执行到首个实际提交的 '
+                 '<code>0xff410110</code>。显式选用入口计时时，首条普通指令计入工作量。'
+                 '所有进程到齐后统一计时，最后一个进程到达终点时停止。'
+                 '结果仅适用于指定窗口。<a href="#loads">查看各切片起止位置</a></p>')
         timing = (
             '整批周期 =（最后一个终点的 tick − 共同起点的 tick）÷ 500。'
             '共同起点为 <code>barrier_tick</code>，最后终点为 <code>final_tick</code>。'
-            '不计入口前开销，计入释放后的取指、调度和切换开销。'
-            '</p><p>在 <a href="processes.csv">processes.csv</a> 中，<code>stop_kind</code> '
+            '计入屏障释放后的取指、调度和切换开销。'
+            '</p><p>在 <a href="processes.csv">processes.csv</a> 中，<code>elf_entry_pc</code> 是 ELF 入口，'
+            '<code>entry_word</code> 是入口编码。<code>start_kind</code> 为 <code>marker</code> 时，'
+            '启动阶段的 <code>pre_insts</code> 条指令及标记本身不计入工作量。为 <code>entry</code> 时，'
+            '从第一条指令开始测量。<code>roi_start_pc</code> 是实际起点，<code>resume_pc</code> 是第一条计入测量的指令地址。'
+            '</p><p><code>stop_kind</code> '
             '为 <code>insts</code> 时按每进程提交指令数停止，为 <code>pc</code> 时按地址和命中次数 '
             '<code>stop_hits</code> 停止，为 <code>marker</code> 时实际提交了 <code>0xff400110</code>。'
-            '<code>roi_start_pc</code> 记录入口，<code>resume_pc</code> 是恢复地址，'
             '<code>roi_end_pc</code> 为最后提交的工作指令或结束标记地址。'
             '<code>path</code> 记录提交的 PC 和指令编码的顺序指纹。'
             'FIFO 与 VMT 必须逐进程核对终点、指令数、路径和输出，才计算收益。')

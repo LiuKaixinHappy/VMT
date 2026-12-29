@@ -64,9 +64,9 @@ if a.roi_start:
 ksim=any("ksim" in jobs[key] for key in keys)
 if ksim:
     if not a.batch or not all("ksim" in jobs[key] for key in keys) or a.roi_start!=0xff410110:
-        raise ValueError("All ksim tasks need entry dump and an explicit measurement window")
-    if not hasattr(s.cpu,"vmtKsim"):
-        raise RuntimeError("Old gem5 without vmtKsim. Unset VMT_GEM5/VMT_NATIVE_IMAGE or rebuild with ./build.sh vmt")
+        raise ValueError("All ksim tasks need the dump START convention and a measurement window")
+    if not hasattr(s.cpu,"vmtKsim") or not hasattr(Process,"ksimStartAtEntry"):
+        raise RuntimeError("Old gem5 without ksim launcher support. Unset VMT_GEM5/VMT_NATIVE_IMAGE or rebuild with ./build.sh vmt")
     s.cpu.vmtKsim=True
 if a.mode!="smt":
     s.cpu.vmtSlots=2
@@ -113,7 +113,8 @@ def make_process(i,j,b):
     kwargs={}
     if ksim:
         state=cfg["ksim"]
-        kwargs.update(ksimWindow=state["window"], ksimMaps=state["maps"], ksimRegs=state["regs"])
+        kwargs.update(ksimWindow=state["window"], ksimMaps=state["maps"], ksimRegs=state["regs"],
+                      ksimStartAtEntry=state.get("start_at_entry", False))
     if a.batch:
         kwargs["errout"]=str(out/(j+".stderr"))
         kwargs["cwd"]=cfg["cwd"]
@@ -130,6 +131,10 @@ if a.roi_start:
     # One global reset at the common barrier. No process can execute its
     # measured code while another one is still warming up.
     if event.getCause()!="VMT ROI ready" or event.getCode():
+        if ksim:
+            raise RuntimeError(f"Missing ksim START before {event.getCause()} at tick {m5.curTick()}. "
+                               "Check startup state and actual dump execution. Use --start-at-entry "
+                               "only when the first ELF instruction belongs to the measured window.")
         raise RuntimeError(f"Missing ROI START before {event.getCause()} at tick {m5.curTick()}")
     barrier=m5.curTick()
     remaining=a.max_ticks-barrier

@@ -1,0 +1,19 @@
+{
+  "workloads": {
+    "launcher": "launcher.elf",
+    "unmarked": "unmarked.elf",
+    "direct": "direct.elf",
+    "mixed": ["unmarked.elf", "launcher.elf", "direct.elf", "launcher.elf"]
+  },
+  "checks": {
+    "launcher.elf": {"expected_insts": 389},
+    "unmarked.elf": {"expected_insts": 392},
+    "direct.elf": {"expected_insts": 392}
+  },
+  "descriptions": {
+    "launcher": "合成切片。入口为 mov x23, #0x400000。分支跳过一个 dump，保存寄存器到栈上，提交真实 START 后校验寄存器和栈内容。",
+    "unmarked": "合成切片。没有 START。显式从入口计数，包含设置 x23、清零计数器和写栈这三条指令。",
+    "direct": "合成切片。入口即 START，执行到真实 END，用于核对原有双标记行为。",
+    "mixed": "同批混合无标记、带启动代码和入口即 START 的进程。全部到达屏障后统一计时。"
+  }
+}

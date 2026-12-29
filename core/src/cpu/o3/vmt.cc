@@ -107,10 +107,17 @@ VMT::VMT(CPU *c, const BaseO3CPUParams &p)
              "Not enough entries for one partition per physical slot");
 
     rms = std::make_unique<VmtRms>(cpu, p);
-    for (unsigned i = 0; i < slots; ++i)
-        activate(i, i);
-    for (unsigned i = slots; i < logical; ++i)
-        queue.push_back(i);
+    // Explicit markerless starts are parked before the first fetch. Only
+    // jobs that need to execute a real START participate in preparation.
+    unsigned admitted = 0;
+    for (unsigned i = 0; i < logical; ++i) {
+        if (context[i].state == Parked)
+            continue;
+        if (admitted < slots)
+            activate(admitted++, i);
+        else
+            queue.push_back(i);
+    }
     inform("VMT_CONFIG slots=%u logical=%u miss=%u state=%u asid=%u "
            "ROB=%u IQ=%u LQ=%u SQ=%u",
            slots, logical, missCycles, switchCycles, asidCycles,

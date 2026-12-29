@@ -1,11 +1,26 @@
 # 在 ARM O3 双槽上测试 ksim 切片
 
-`--ksim` 要求静态 Linux AArch64 ELF 的入口指令为 `0xff410110`。入口 PC 从每个文件的 `e_entry` 读取，允许混合不同地址。支持三种终点，分别为每进程提交的架构指令数、普通指令 PC 的第 K 次提交、实际提交的 `0xff400110`。仍然可以用 `--roi` 测带预热、能自然执行到两个标记的普通程序。
+`--ksim` 从静态 Linux AArch64 ELF 的 `e_entry` 启动，允许入口是普通指令。默认会完整执行启动代码，等待每个进程第一次实际提交 `0xff410110`。支持三种终点，分别为每进程提交的架构指令数、普通指令 PC 的第 K 次提交、实际提交的 `0xff400110`。也可以用 `--roi` 测带预热、能自然执行到两个标记的普通程序。
+
+### 入口为 `0xd2a00817` 时
+
+这条指令把 `0x400000` 写入 `x23`。程序可能用它定位数据或恢复执行现场。请保留原指令，无需修改 ELF。
+
+| 已知执行方式 | 选项 | 第一条计入测量的指令 |
+|---|---|---|
+| 入口即 dump，或有启动代码随后提交 dump | `--ksim --insts N` | 实际 START 之后的第一条工作指令，默认 PC 为 START 地址加 4 |
+| 确认没有 START，且从 ELF 入口就应计入工作量 | `--ksim --start-at-entry --insts N` | ELF 入口首条普通指令本身 |
+| 同一批含上述两种文件 | `--ksim` 配合 [逐文件设置](../tests/ksim-start/ksim.json) | 仅给需要从入口计数的文件设置 `"start_at_entry": true` |
+
+没有提交 START 时，默认模式会报告错误，不会自动把启动代码纳入结果。文件里未找到可执行的 dump 时，先核对是否还要恢复高地址页。确认控制流和测量定义后再选起点。
+
+用 `./run.sh tests/ksim-start 4 8 --ksim` 复现。内置 [launcher.elf 的汇编](../tests/ksim-start/start.S) 在 `0x401270` 执行 `mov`，分支跳过 `0x401278` 的 dump，随后清零计数器并写栈。实际 START 为 `0x401288`，共 4 条启动指令。测量从 `0x40128c` 开始，程序读取栈内容并校验 `x23`，每进程提交 389 条工作指令。无标记对照从入口计数，共 392 条。
 
 ## 1. 先确认执行流
 
 ```bash
 python3 -B scripts/inspect_ksim.py tests/ksim/saved.elf
+python3 -B scripts/inspect_ksim.py tests/ksim-start/launcher.elf
 python3 -B scripts/inspect_ksim.py "/path/to/slices" --json
 python3 -B scripts/inspect_ksim.py --logs "/path/to/previous/results"
 ```
@@ -18,7 +33,7 @@ python3 -B scripts/inspect_ksim.py --logs "/path/to/previous/results"
 | reset 显示 `outside PT_LOAD`，但有高地址节名 | 节表给出的地址只是线索。检查采集器是否通过额外映射、引导程序或快照恢复这段内容。不要把文件偏移直接当成 PC。 |
 | 看到原生 `M5OP_DUMP_STATS` | 核对真正运行的二进制和配置。仅凭反汇编名称无法判断。新模式在 O3 取指译码后替换编码，提交后记录 `VMT_ROI START`。 |
 | 配置缺少 `vmtKsim` 或起点值不对 | 先执行 `unset VMT_GEM5 VMT_NATIVE_IMAGE` 再用仓库自带运行时。使用宿主原生镜像时执行 `./build.sh vmt`。新模式要求 `config.ini` 里有 `vmtKsim=true` 和 `vmtRoiStart=4282450192`。 |
-| 所有进程都有 `START` 和 `ROI_BARRIER`，却缺 `END` | 入口已被截获。优先确认有效终点、恢复 PC 和初始状态。继续增大 tick 上限无法让不可达代码自动执行。 |
+| 所有进程都有 `START` 和 `ROI_BARRIER`，却缺 `END` | 已成功捕获起点。优先确认有效终点、恢复 PC 和初始状态。继续增大 tick 上限无法让不可达代码自动执行。 |
 | `Page table fault`、非法指令或第一条工作指令不符 | 确认入口后是否是 ksim 的启动代码。需要原始映射、寄存器和启动协议时，单改停止条件不能恢复现场。 |
 
 ## 2. 选一个有依据的终点
@@ -63,7 +78,8 @@ cp tests/ksim/count.elf "$sample/"
 | `end_hits` | 只用于 `end_pc`。按进程、按提交次序计数，错误路径不计入。 |
 | `maps` | 从同一个 ELF 的 `offset` 复制 `size` 字节到该进程的 `vaddr`。可指定多个未压缩原始范围。不覆盖已有页或其他范围，按 4 KiB 页检查冲突。未列出的段不会自动映射。 |
 | `registers` | 可选的 `x0` 至 `x30`、`sp`、`nzcv`、`tpidr_el0`。NZCV 使用第 31 至 28 位。十六进制值请写成 JSON 字符串。 |
-| `resume_pc` | 留空时从入口后 4 字节自然继续。只有采集器明确给出恢复地址，且页和寄存器已就绪，才应填此字段。不能直接指向猜测的 reset 来制造完成。 |
+| `start_at_entry` | 布尔值。每文件的值优先于命令行默认值。为真时首条普通指令计入预算，不允许另设 `resume_pc`。入口本身就是 dump 的文件保留真实标记语义。若从普通入口开始计数后又提交 START，本次测量会失败。 |
+| `resume_pc` | 默认从实际提交的 START 后 4 字节自然继续。只有采集器明确给出恢复地址，且页和寄存器已就绪，才应填此字段。不能直接指向猜测的 reset 来制造完成。 |
 
 [示例程序](../tests/ksim/slice.S) 的 `saved.elf` 在入口后执行 `br x16`。额外页和寄存器均由清单给出。程序跳入 `0x7f12345000`，检查寄存器，执行循环，在 `0x7f12345044` 提交真实 END。测试中移除映射会报缺页。另有回归用例用显式 `resume_pc` 恢复，略过该分支，因此工作量少一条。
 
@@ -80,14 +96,15 @@ python3 -B scripts/check_run.py "$RUN"
 python3 -B tests/ksim_integration.py
 ```
 
-每个进程先在入口提交 START，全部到齐后清零一次统计。整批周期为 `(final_tick - barrier_tick) / 500`。最后一个进程达到自己的终点时停止计时，早到者会让出执行槽。等量配对只比较相同 N 的 FIFO 和 VMT，SMT2 仅作双进程参考。路径指纹用于发现提交地址或编码序列的差异，无法单独证明完整数据状态正确。可在 `batches.json` 里另设 `expected_stdout` 和 `expected_insts`。
+带标记进程先执行到 START。显式从入口计数的进程在首次取指前等待。全部到齐后清零一次统计。整批周期为 `(final_tick - barrier_tick) / 500`。最后一个进程达到自己的终点时停止计时，早到者会让出执行槽。等量配对只比较相同 N 的 FIFO 和 VMT，SMT2 仅作双进程参考。路径指纹用于发现提交地址或编码序列的差异，无法单独证明完整数据状态正确。可在 `batches.json` 里另设 `expected_stdout` 和 `expected_insts`。
 
 | 输出 | 如何查看 |
 |---|---|
 | `report.html` | 点负载名查看各程序窗口、入口、恢复地址、终点和指纹。点总周期链接到该次仿真的原始统计。 |
-| `processes.csv` | `roi_start_pc` 是入口，`resume_pc` 是第一条实际提交的工作指令，`roi_end_pc` 是终点。按 `stop_kind` 区分 `insts`、`pc`、`marker`。`stop_hits` 仅在 PC 模式表示命中次数，`path` 为提交序列指纹。 |
-| `runs.csv` | `roi_end` 仅在整批都提交了真实 END 时填入编码。按数量或 PC 停止时不会伪造 reset。 |
-| `raw/*/*/gem5.log` | 查看 `VMT_KSIM MAP`、`VMT_ROI START`、`ROI_BARRIER`、`VMT_KSIM FIRST`、`VMT_KSIM STOP` 或 `VMT_ROI END`。 |
+| `processes.csv` 起点 | `elf_entry_pc` 和 `entry_word` 为 ELF 入口地址和编码。`start_kind=marker` 时，`roi_start_pc` 为实际 START，`pre_insts` 为其前提交的指令数。`start_kind=entry` 时，`roi_start_pc` 为入口，`roi_start_tick=0` 表示首次取指前已就绪。`resume_pc` 是第一条实际提交的工作指令地址。 |
+| `processes.csv` 终点 | `roi_end_pc` 是终点。按 `stop_kind` 区分 `insts`、`pc`、`marker`。`stop_hits` 仅在 PC 模式表示命中次数，`path` 为提交序列指纹。 |
+| `runs.csv` | 仅当整批都提交了真实 START 或 END 时才为对应的 `roi_start` 或 `roi_end` 填入编码。 |
+| `raw/*/*/gem5.log` | `VMT_KSIM PRE` 为首条启动指令，`VMT_ROI START` 为真实标记，`VMT_KSIM ENTRY` 为显式入口就绪。共同屏障 `ROI_BARRIER` 后核对 `VMT_KSIM FIRST`、`VMT_KSIM STOP` 或 `VMT_ROI END`。 |
 | `errors.csv` | 缺页、超时、未配对、指令数或路径不一致的对照不计算加速比。 |
 
 ### 合成验证结果

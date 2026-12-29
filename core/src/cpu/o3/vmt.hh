@@ -80,7 +80,8 @@ class VMT
     const uint32_t roiStart;
     const bool ksim;
     struct Slice {
-        Addr entry = 0, stop = 0, resume = 0;
+        Addr entry = 0, stop = 0, resume = 0, start = 0;
+        bool fromEntry = false;
         uint64_t budget = 0, hit = 0, seen = 0;
         uint64_t path = 14695981039346656037ULL;
     };

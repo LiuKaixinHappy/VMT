@@ -8,10 +8,12 @@ Usage: ./run.sh WORKLOAD_DIR [4|8|4,8|4 8] [--roi]
        ./run.sh /path/to/my-elfs 4   # SMT2 reference + FIFO4 + VMT4
        ./run.sh workloads 4 8        # both matched comparisons
        ./run.sh tests/roi 4 8 --roi  # 0xff410110 to 0xff400110, no exit required
-       ./run.sh DIR 4 8 --ksim --insts N   # retire N instructions per process after entry
+       ./run.sh DIR 4 8 --ksim --insts N   # retire N instructions per process after START
+       ./run.sh DIR 4 8 --ksim --start-at-entry --insts N  # unmarked, include first instruction
        ./run.sh DIR 4 8 --ksim --end-pc PC [--end-hits K]  # inclusive, default K=1
        ./run.sh tests/ksim 4 8 --ksim      # per-ELF ksim.json
---ksim requires 0xff410110 at the ELF entry. Use a known boundary or ksim.json.
+--ksim runs startup code until 0xff410110 commits. Use a known boundary or ksim.json.
+Only select --start-at-entry when the first ordinary instruction is measured work.
 Inspect a file or folder with python3 scripts/inspect_ksim.py PATH.
 --roi=reset-dump reverses the two markers. Default without --roi: Linux exit(0).
 4 and 8 count logical processes on one two-slot ARM O3 core.
@@ -34,6 +36,7 @@ while [[ $# -gt 0 ]]; do
         --roi=reset-dump) roi=reset-dump ;;
         --roi=*) fail "Expected --roi or --roi=reset-dump" ;;
         --ksim) ksim=1 ;;
+        --start-at-entry) slice_args+=("$arg") ;;
         --insts|--end-pc|--end-hits)
             [[ $# -gt 0 ]] || fail "Missing value for $arg"
             slice_args+=("$arg" "$1")
@@ -44,10 +47,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 if [[ "$ksim" == 1 ]]; then
-    [[ "$roi" != reset-dump ]] || fail "--ksim requires dump at entry"
+    [[ "$roi" != reset-dump ]] || fail "--ksim uses dump as START"
     roi=1
 elif [[ ${#slice_args[@]} -gt 0 ]]; then
-    fail "Use --ksim with --insts or --end-pc"
+    fail "Use --ksim with --insts, --end-pc or --start-at-entry"
 fi
 case "$roi" in
     0) start=0 ;;

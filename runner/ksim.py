@@ -1,4 +1,4 @@
-"""Explicit replay boundaries for entry-marked AArch64 SE slices."""
+"""Explicit replay boundaries for AArch64 SE slices with optional launch code."""
 from __future__ import annotations
 import mmap
 from pathlib import Path
@@ -47,11 +47,19 @@ def pages(va, size):
 
 def prepare(path, spec):
     """Turn one user record into the exact process parameters copied into batch.json."""
-    allowed = {"instructions", "end_pc", "end_hits", "end_marker", "resume_pc", "maps", "registers"}
+    allowed = {"instructions", "end_pc", "end_hits", "end_marker", "resume_pc", "maps", "registers",
+               "start_at_entry"}
     require(isinstance(spec, dict) and set(spec) <= allowed, f"{path}: invalid ksim.json fields")
     entry, loads = check_elf(path)
     word, _ = entry_word(path, entry, loads)
-    require(word == DUMP, f"{path}: entry {entry:#x} contains {word:#010x}, expected {DUMP:#x}")
+    # A normal instruction at e_entry may be part of a launcher. Never scan
+    # forward and skip its effects. Wait for the first dump that retires.
+    require(word != RESET, f"{path}: entry {entry:#x} contains END before START")
+    flag = spec.get("start_at_entry", False)
+    require(type(flag) is bool, f"{path}: start_at_entry must be true or false")
+    # A real entry dump always uses the existing marker protocol, including
+    # when a directory mixes entry-marked and explicitly markerless slices.
+    from_entry = flag and word != DUMP
     require(sum(k in spec for k in ("instructions", "end_pc", "end_marker")) == 1,
             f"{path}: select exactly one of instructions, end_pc or end_marker in ksim.json "
             "or pass --ksim --insts N / --ksim --end-pc PC. File bytes alone are not an END.")
@@ -61,7 +69,9 @@ def prepare(path, spec):
     stop = pc(spec["end_pc"], "end_pc") if "end_pc" in spec else 0
     hits = number(spec.get("end_hits", 1), "end_hits") if stop else 0
     resume = pc(spec["resume_pc"], "resume_pc") if "resume_pc" in spec else 0
-    require(entry not in (stop, resume), f"{path}: START cannot also be end_pc or resume_pc")
+    require(word != DUMP or entry not in (stop, resume),
+            f"{path}: START cannot also be end_pc or resume_pc")
+    require(not (from_entry and resume), f"{path}: start_at_entry cannot redirect to resume_pc")
 
     # Do not infer mappings from section addresses. The raw bytes must be
     # described by the snapshot producer. Refuse to clobber any SE pages.
@@ -94,10 +104,11 @@ def prepare(path, spec):
         value = number(val, name, zero=True)
         require(name != "nzcv" or not value & ~0xf0000000, "nzcv uses bits 31..28")
         regs.extend([REGS.index(name), value])
-    return {"window":[entry, budget, stop, hits, resume], "maps":maps, "regs":regs}
+    return {"window":[entry, budget, stop, hits, resume], "maps":maps, "regs":regs,
+            "entry_word":word, "start_at_entry":from_entry}
 
 
-def configure(root, plan, insts=None, end_pc=None, end_hits=None):
+def configure(root, plan, insts=None, end_pc=None, end_hits=None, start_at_entry=False):
     """Attach one validated rule per input ELF. CLI options never override a manifest silently."""
     common = {key: val for key, val in (("instructions", insts), ("end_pc", end_pc),
               ("end_hits", end_hits)) if val is not None}
@@ -117,7 +128,7 @@ def configure(root, plan, insts=None, end_pc=None, end_hits=None):
                 require(isinstance(spec, dict), f"{rel}: ksim.json entry must be an object")
                 require(not common or not {"instructions", "end_pc", "end_hits", "end_marker"} & set(spec),
                         f"{rel}: choose a boundary in either ksim.json or the CLI, not both")
-                cache[rel] = prepare(Path(row["elf"]), {**spec, **common})
+                cache[rel] = prepare(Path(row["elf"]), {"start_at_entry":start_at_entry, **spec, **common})
             row["ksim"] = cache[rel]
             budget = row["ksim"]["window"][1]
             require(not budget or row.get("expected_insts", budget) == budget,

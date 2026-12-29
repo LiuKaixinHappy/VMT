@@ -23,7 +23,61 @@ def diagnostics(path):
                                               "--json", "--logs", str(path)]))
 
 
+def check_starts(tmp):
+    """An executed launcher, an unmarked job and a direct dump share one barrier."""
+    fixtures = ROOT / "tests/ksim-start"
+    out, pairs = simulate(tmp / "starts", fixtures, "4", "8", "--ksim", ticks=12_000_000)
+    assert len(pairs) == 8 and all(pair["status"] == "OK" for pair in pairs)
+    with (out / "processes.csv").open(encoding="utf-8-sig") as stream:
+        procs = list(csv.DictReader(stream))
+    assert len(procs) == 104
+    for proc in procs:
+        name = Path(proc["program"]).stem
+        assert proc["elf_entry_pc"] == "0x401270"
+        if name == "launcher":
+            assert proc["entry_word"] == "0xd2a00817" and proc["pre_insts"] == "4"
+            assert proc["roi_start_pc"] == "0x401288" and proc["resume_pc"] == "0x40128c"
+            assert proc["start_kind"] == "marker" and proc["insts"] == "389"
+        elif name == "unmarked":
+            assert proc["entry_word"] == "0xd2a00817" and proc["start_kind"] == "entry"
+            assert proc["resume_pc"] == "0x401270" and proc["insts"] == "392"
+        else:
+            assert proc["start_kind"] == proc["stop_kind"] == "marker"
+            assert proc["pre_insts"] == "0" and proc["resume_pc"] == "0x401274"
+    assert "先执行 4 条启动指令" in (out / "report.html").read_text()
+    mixed, = diagnostics(out / "raw/004/vmt4")
+    assert mixed["entries"] == {"0":"0x401270"} and mixed["starts"]["1"] == "0x401288"
+    assert mixed["pre_insts"]["1"] == 4 and mixed["first"]["1"] == "0x40128c"
+
+    cli = tmp / "startup-cli"
+    cli.mkdir()
+    shutil.copyfile(fixtures / "launcher.elf", cli / "slice.elf")
+    _, pairs = simulate(tmp / "startup-pc", cli, "4", "--ksim", "--end-pc", "0x4012a8",
+                        "--end-hits", "97", ticks=4_000_000)
+    assert int(pairs[0]["roi_insts"]) == 4 * (5 + 97 * 3)
+    shutil.copyfile(fixtures / "unmarked.elf", cli / "slice.elf")
+    _, pairs = simulate(tmp / "missing-start", cli, "4", "--ksim", "--insts", "1",
+                        ticks=4_000_000, fail=True)
+    assert "before START" in pairs[0]["error"] and not pairs[0]["speedup"]
+    _, pairs = simulate(tmp / "entry-only", cli, "4", "--ksim", "--start-at-entry", "--insts", "1")
+    assert int(pairs[0]["roi_insts"]) == 4
+
+    # Move START to an explicitly restored page. There is no file-backed
+    # START in executable PT_LOAD, and the low launcher jumps via x16.
+    high = word((FIX / "saved.elf").read_bytes(), 0x1270, 0xd2a00817)
+    (cli / "slice.elf").write_bytes(word(high, 0x5000, 0xff410110))
+    (cli / "ksim.json").write_text(json.dumps({"slices":{"slice.elf":SAVED}}))
+    high_out, pairs = simulate(tmp / "high-start", cli, "4", "--ksim", ticks=8_000_000)
+    assert int(pairs[0]["roi_insts"]) == 4 * 205
+    record, = diagnostics(high_out / "raw/001/fifo4")
+    assert set(record["starts"].values()) == {"0x7f12345000"}
+    assert set(record["pre_insts"].values()) == {2}
+    assert set(record["first"].values()) == {"0x7f12345004"}
+    assert set(record["ends"].values()) == {"0x7f12345044"}
+
+
 def run(tmp):
+    check_starts(tmp)
     out, pairs = simulate(tmp / "positive", FIX, "4", "8", "--ksim", ticks=150_000_000)
     expected = {"count":385, "pc":292, "chase":771, "saved":207}
     assert len(pairs) == 10

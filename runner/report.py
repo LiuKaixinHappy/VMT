@@ -86,7 +86,7 @@ def report(dest: Path, results: list, sizes: list, *, descriptions=None, roi_sta
     run_fields = ["roi_start","roi_end","barrier_tick","final_tick"] if roi_start else []
     proc_fields = ["roi_start_pc","roi_end_pc","roi_start_tick","roi_end_tick","pre_insts"] if roi_start else []
     if ksim:
-        proc_fields += ["resume_pc","stop_kind","stop_hits","path"]
+        proc_fields += ["elf_entry_pc","entry_word","start_kind","resume_pc","stop_kind","stop_hits","path"]
     write_rows(dest/"runs.csv",["workload","tag","mode","n","cycles","ticks","insts","switches","exit_refills",
                                 "free_regs","l2_misses",*run_fields,"raw"],runs)
     write_rows(dest/"processes.csv",["workload","tag","index","pid","program","insts","exit_tick","swaps",

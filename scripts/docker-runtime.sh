@@ -13,7 +13,7 @@ if [[ -z "$native" && -z "${VMT_IMAGE:-}" && "$host" != arm64 && "$host" != aarc
     # The original native image used the same tag before ROI support.
     # Only auto-select a compatible image for marked slices.
     capability=vmt.roi-capable
-    if [[ "${ksim:-0}" == 1 ]]; then capability=vmt.ksim-capable; fi
+    if [[ "${ksim:-0}" == 1 ]]; then capability=vmt.ksim-launcher; fi
     if docker image inspect arm-o3-vmt:25.1.0.1 >/dev/null 2>&1 &&
             [[ "${start:-0}" == 0 || "$(docker image inspect --format "{{index .Config.Labels \"$capability\"}}" arm-o3-vmt:25.1.0.1 2>/dev/null || true)" == vmt ]]; then
         native=arm-o3-vmt:25.1.0.1

@@ -1,0 +1,7 @@
+{
+  "slices": {
+    "launcher.elf": {"instructions": 389},
+    "unmarked.elf": {"start_at_entry": true, "instructions": 392},
+    "direct.elf": {"end_marker": true}
+  }
+}

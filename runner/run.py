@@ -21,7 +21,7 @@ from report import report
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "experiment.py"
-RELEASE = "630fab74d84ca32b65fc1ffeb1872b31705681c3f75e48d13b09f7dffe068ad4"
+RELEASE = "37a3a76f294ab373e2871f650d06eb787960b0a0b92af98d89cb885564f1497c"
 COMMON = ["--tlb", "tagged", "--l2", "256", "--latency", "50", "--dtlb", "64",
           "--walk", "40", "--miss", "32", "--switch", "0", "--asid", "2",
           "--rms", "cache", "--lanes", "2"]
@@ -108,15 +108,15 @@ def run(opt):
     require(not any(opt.output.iterdir()), "choose an empty output directory")
     plan, descriptions = load_suite(opt.inputs, max(opt.sizes))
     if opt.ksim:
-        require(opt.roi_start in (0, DUMP), "--ksim requires 0xff410110 at entry")
+        require(opt.roi_start in (0, DUMP), "--ksim uses 0xff410110 as START")
         opt.roi_start = DUMP
-        configure(opt.inputs, plan, opt.insts, opt.end_pc, opt.end_hits)
+        configure(opt.inputs, plan, opt.insts, opt.end_pc, opt.end_hits, opt.start_at_entry)
     else:
-        require(all(v is None for v in (opt.insts, opt.end_pc, opt.end_hits)),
+        require(not opt.start_at_entry and all(v is None for v in (opt.insts, opt.end_pc, opt.end_hits)),
                 "slice options require --ksim")
     print(f"Loaded {len(plan)} workloads, N={opt.sizes}, each using 1 ArmO3CPU / 2 slots.")
     if opt.ksim:
-        print("ksim: 0xff410110 at ELF entry, common barrier, per-process commit boundaries. "
+        print("ksim: first committed 0xff410110 or explicitly selected ELF entry, common barrier. "
               "See raw/*/workload.json for exact rules.")
     elif opt.roi_start:
         print(f"ROI {opt.roi_start:#x} -> {ROI_WORDS[opt.roi_start]:#x}. "
@@ -161,6 +161,7 @@ def parse():
     p.add_argument("--roi-start", type=lambda word: int(word, 0), default=0,
                    choices=(0, *ROI_WORDS))
     p.add_argument("--ksim", action="store_true")
+    p.add_argument("--start-at-entry", action="store_true")
     stop = p.add_mutually_exclusive_group()
     stop.add_argument("--insts")
     stop.add_argument("--end-pc")

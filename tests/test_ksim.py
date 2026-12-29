@@ -27,11 +27,27 @@ END 4000 VMT ROI complete 0
 WINDOWS = [[0x401270, 0, 0x401280, 97, 0], [0x401270, 385, 0, 0, 0]]
 
 
-def read(log=LOG, windows=WINDOWS):
-    return roi_window(log, 2, DUMP, 4000, 2000, 500, windows)
+def read(log=LOG, windows=WINDOWS, launches=None):
+    return roi_window(log, 2, DUMP, 4000, 2000, 500, windows, launches)
 
 
 class KsimInputs(unittest.TestCase):
+    def test_ordinary_entry_is_never_a_synthetic_dump(self):
+        fixtures = ROOT / "tests/ksim-start"
+        launcher = fixtures / "launcher.elf"
+        ks = prepare(launcher, {"instructions":389})
+        self.assertEqual(ks["entry_word"], 0xd2a00817)
+        self.assertFalse(ks["start_at_entry"])
+        self.assertEqual(inspect(launcher)["markers"][hex(DUMP)]["executable_matches"], 2)
+        unmarked = fixtures / "unmarked.elf"
+        self.assertFalse(prepare(unmarked, {"instructions":1})["start_at_entry"])
+        self.assertTrue(prepare(unmarked, {"start_at_entry":True, "instructions":1})["start_at_entry"])
+        self.assertFalse(prepare(ELF, {"start_at_entry":True, "instructions":1})["start_at_entry"])
+        with self.assertRaisesRegex(ValueError, "cannot redirect"):
+            prepare(unmarked, {"start_at_entry":True, "instructions":1, "resume_pc":0x401274})
+        with self.assertRaisesRegex(ValueError, "true or false"):
+            prepare(unmarked, {"start_at_entry":"false", "instructions":1})
+
     def test_nonload_is_informational(self):
         info = inspect(ELF)
         self.assertTrue(info["entry_dump"])
@@ -100,6 +116,39 @@ class KsimInputs(unittest.TestCase):
 
 
 class KsimAudit(unittest.TestCase):
+    def test_launcher_start_is_committed_and_resume_follows_it(self):
+        meta = [{"entry_word":0xd2a00817}, {"entry_word":DUMP}]
+        log = LOG.replace("VMT_ROI START tid=0 tick=1000 pc=0x401270 word=0xff410110 insts=0",
+                          "VMT_KSIM PRE tid=0 tick=500 pc=0x401270\n"
+                          "VMT_ROI START tid=0 tick=1000 pc=0x401288 word=0xff410110 insts=4")
+        log = log.replace("tid=0 tick=2500 pc=0x401274", "tid=0 tick=2500 pc=0x40128c")
+        run, (proc, _) = read(log, launches=meta)
+        self.assertEqual(run["roi_start"], "0xff410110")
+        self.assertEqual(proc["elf_entry_pc"], "0x401270")
+        self.assertEqual(proc["roi_start_pc"], "0x401288")
+        self.assertEqual(proc["pre_insts"], 4)
+        for old, new in (("pc=0x40128c", "pc=0x401274"), ("insts=4","insts=0"),
+                         ("VMT_KSIM PRE","absent"), ("PRE tid=0 tick=500","PRE tid=0 tick=1500"),
+                         ("PRE tid=0 tick=500 pc=0x401270", "PRE tid=0 tick=500 pc=0x401274")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                read(log.replace(old,new,1), launches=meta)
+
+    def test_markerless_first_instruction_is_included(self):
+        meta = [{"entry_word":DUMP}, {"entry_word":0xd2a00817, "start_at_entry":True}]
+        log = LOG.replace("VMT_ROI START tid=1 tick=500 pc=0x401270 word=0xff410110 insts=0",
+                          "VMT_KSIM ENTRY tid=1 tick=0 pc=0x401270")
+        log = log.replace("tid=1 tick=2500 pc=0x401274", "tid=1 tick=2500 pc=0x401270")
+        run, (_, proc) = read(log, launches=meta)
+        self.assertIsNone(run["roi_start"])
+        self.assertEqual(proc["start_kind"], "entry")
+        self.assertEqual(proc["resume_pc"], "0x401270")
+        for bad in (log.replace("ENTRY tid=1 tick=0","ENTRY tid=1 tick=500"),
+                    log.replace("tid=1 tick=2500 pc=0x401270","tid=1 tick=2500 pc=0x401274"), LOG):
+            with self.assertRaises(ValueError):
+                read(bad, launches=meta)
+        with self.assertRaises(ValueError):
+            read(log)
+
     def test_mixed_stop_rules(self):
         run, procs = read()
         self.assertIsNone(run["roi_end"])

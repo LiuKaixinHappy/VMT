@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runner"))
 from ksim import DUMP, RESET, inspect
-from validate import KSIM_FIRST, KSIM_STOP, ROI_BARRIER, ROI_END, ROI_MARK
+from validate import KSIM_ENTRY, KSIM_FIRST, KSIM_PRE, KSIM_STOP, ROI_BARRIER, ROI_END, ROI_MARK
 from workloads import discover
 
 
@@ -20,6 +20,9 @@ def inspect_log(path):
     start_word = cpu.get("vmtRoiStart")
     marks = ROI_MARK.findall(log)
     starts = {int(i):pc for kind, i, _, pc, _, _ in marks if kind == "START"}
+    pre_insts = {int(i):int(count) for kind, i, _, _, _, count in marks if kind == "START"}
+    pre = {int(i):pc for i, _, pc in KSIM_PRE.findall(log)}
+    entries = {int(i):pc for i, _, pc in KSIM_ENTRY.findall(log)}
     ends = {int(i):pc for kind, i, _, pc, _, _ in marks if kind == "END"}
     stops = {int(i):f"{kind}@{pc}" for i, _, pc, kind, _, _, _ in KSIM_STOP.findall(log)}
     first = {int(i):pc for i, _, pc in KSIM_FIRST.findall(log)}
@@ -33,10 +36,11 @@ def inspect_log(path):
         message = "No config.json. Check the executable and startup errors."
     elif start_word != DUMP:
         message = "No dump START configured. Check --roi/--ksim, VMT_GEM5 and VMT_NATIVE_IMAGE."
-    elif len(starts) != n or not ROI_BARRIER.search(log):
-        message = "Missing START or common barrier. Inspect the actual binary and the first failing TID."
+    elif len(set(starts) | set(entries)) != n or not ROI_BARRIER.search(log):
+        message = "Missing START or common barrier. Check launcher execution and the first failing TID."
     elif missing:
-        message = "START retired, missing END/STOP for TID " + ",".join(map(str, missing))
+        label = "Entry selected" if entries else "START retired"
+        message = label + ", missing END/STOP for TID " + ",".join(map(str, missing))
     elif not ROI_END.search(log) or blocks != 1:
         message = "Check final termination or multiple statistics dumps."
     else:
@@ -45,7 +49,8 @@ def inspect_log(path):
         text in line for text in ("fatal:", "panic:", "RuntimeError:", "simulate() limit reached"))), "")
     return dict(file=str(path), threads=n, vmtKsim=cpu.get("vmtKsim"),
                 vmtRoiStart=hex(start_word) if start_word is not None else None, stats_blocks=blocks,
-                starts=starts, first=first, ends=ends, stops=stops, message=message, failure=failure[:500])
+                pre=pre, pre_insts=pre_insts, entries=entries, starts=starts, first=first, ends=ends,
+                stops=stops, message=message, failure=failure[:500])
 
 
 def logs(root, as_json):
@@ -64,7 +69,7 @@ def logs(root, as_json):
     for row in rows:
         print(f"{row['file']}  vmtRoiStart={row['vmtRoiStart']}  vmtKsim={row['vmtKsim']}"
               f"  stats_blocks={row['stats_blocks']}")
-        for key in ("starts", "first", "ends", "stops"):
+        for key in ("pre", "pre_insts", "entries", "starts", "first", "ends", "stops"):
             if row[key]:
                 print(f"  {key}  " + "  ".join(f"T{i}={pc}" for i, pc in sorted(row[key].items())))
         print("  " + row["message"])
@@ -106,9 +111,14 @@ def main():
                 print(f"    file={hit['file_offset']}  {where}{hint}")
             if matches["matches"] > len(matches["examples"]):
                 print("    ... first 16 examples only")
-        if not info["entry_dump"]:
-            print("  Entry is not a ksim START. Inspect the launcher or use --roi for paired markers.")
-        elif not info["markers"][hex(RESET)]["executable_matches"]:
+        if info["entry_word"] == hex(RESET):
+            print("  Entry is END. Check the marker order before using --ksim.")
+        elif not info["entry_dump"]:
+            print("  Ordinary entry. --ksim executes startup instructions until the first committed START.")
+            if not info["markers"][hex(DUMP)]["executable_matches"]:
+                print("  No executable START in PT_LOAD. Check restored mappings. Choose --start-at-entry"
+                      " only if measurement includes the first instruction.")
+        if not info["markers"][hex(RESET)]["executable_matches"]:
             print("  No file-backed executable END. Supply --ksim --insts N, --ksim --end-pc PC,"
                   " or explicit recovery metadata in ksim.json.")
         print("  Static inspection only. Check gem5.log for actual START and END/STOP retirements.")

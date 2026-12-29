@@ -37,11 +37,13 @@ gem5 用 `numThreads=N` 分配功能上下文。`vmtSlots=0` 保留普通 O3 调
 
 此协议适用于各自能独立到达标记的切片，测量一对标记。预热时按两槽顺序执行，共享缓存保留最后的预热状态。对极短片段，取指恢复和 END 处理也可能占较高的周期比例。真实切片应同时校验执行结果。对仅含 BSS 的可加载段，加载器只构建清零区域，支持文件偏移对齐到文件末尾之后的 ELF。
 
-### ksim 单入口和显式恢复
+### ksim 启动代码、起点和显式恢复
 
-`--ksim` 在原屏障基础上设置 `vmtKsim=true`。每个 SE Process 有独立的 `ksimWindow`（入口、指令数、终止 PC、命中次数、恢复 PC）、`ksimMaps`（文件偏移、虚拟地址、字节数三元组）和 `ksimRegs`（寄存器编号、值二元组）。[输入转换](../runner/ksim.py) 校验入口位于可执行 `PT_LOAD`，仅接受对齐的 A64 dump。取指时按实际编码匹配，避免依赖原始译码是否标为 `IsPseudo`。在提交点再核验入口 PC、零预热指令和 START 次序。
+`--ksim` 在原屏障基础上设置 `vmtKsim=true`。每个 SE Process 有独立的 `ksimWindow`（入口、指令数、终止 PC、命中次数、恢复 PC）、`ksimStartAtEntry`、`ksimMaps`（文件偏移、虚拟地址、字节数三元组）和 `ksimRegs`（寄存器编号、值二元组）。[输入转换](../runner/ksim.py) 校验入口按 A64 要求对齐并位于可执行 `PT_LOAD`。取指时按实际编码匹配标记，避免依赖译码器是否标为 `IsPseudo`。
 
-1. `ArmProcess64::initState` 建立 ELF、栈和 EL0T 寄存器映射后，才用进程自己的页表恢复额外原始字节和标量寄存器。地址不从节名或 reset 偏移推导。只有显式指定 `resume_pc` 才会在入口提交时重定向。日志的 `VMT_KSIM FIRST` 来自屏障释放后的第一条实际提交指令。
+默认保留完整启动控制流。入口是普通指令时，首条提交的 PC 必须等于 ELF 入口，仿真记录 `VMT_KSIM PRE`。第一次真正提交 dump 时记录 START 的 PC 和累计启动指令数，随后停在共同屏障，错误路径的 dump 不生效。若显式设置 `ksimStartAtEntry=true`，控制器在首次取指前将该上下文放入 Parked 状态，仅为需要执行启动代码的进程分配槽。无标记进程记录 `VMT_KSIM ENTRY`，屏障释放后仍按原队列顺序从入口取指，第一条普通指令计入窗口。
+
+1. `ArmProcess64::initState` 建立 ELF、栈和 EL0T 寄存器映射后，才用进程自己的页表恢复额外原始字节和标量寄存器。地址不从节名或 reset 偏移推导。只有显式指定 `resume_pc` 才会在 START 提交时重定向。否则在实际 START 之后 4 字节继续。日志的 `VMT_KSIM FIRST` 来自屏障释放后的第一条实际提交指令。
 2. `Commit::commitInsts` 只在成功提交后调用 `sliceBoundary`。与 `commitStatsN.numInsts` 一致，宏指令只在最后一个微操作处计数。PC 次数按线程独立累计。每个进程的路径指纹依次混入提交 PC 和编码，用于发现等长异路径。真实 reset 仍走原来的 END 逻辑。
 3. 指令数或 PC 达标时记录 `VMT_KSIM STOP`，`SquashAfterPending` 阻止同一组里更年轻的指令继续提交。提交序号先通知 IEW 和 Rename，避免最后一批加载、存储及旧映射无法释放。IQ 在冲刷反馈到达前跳过该进程待丢弃的就绪操作。进程在 `Finishing` 状态保留物理槽，直至冲刷延迟已过且 ROB、IQ、LSQ 为空，等待时间计入 `drainSlotCycles`。不额外增加物理槽、端口或队列容量。
 4. 最后一个终点提交时停止计时。该批不用等待最后一次冲刷结束，较早进程为补位所付出的排空时间已包含在总周期内。审计要求配置、映射日志、起点和实际终点与逐进程声明匹配，FIFO/VMT 路径指纹须一致。详见 [使用说明](../docs/ksim.md)。

@@ -489,7 +489,7 @@
              if (robPolicy == SMTQueuePolicy::Partitioned) {
 --- /dev/null
 +++ b/src/cpu/o3/vmt.cc
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,421 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +// Long-latency load triggered, precise squash and replay for gem5 O3 SE.
 +#include "cpu/o3/vmt.hh"
@@ -599,10 +599,17 @@
 +             "Not enough entries for one partition per physical slot");
 +
 +    rms = std::make_unique<VmtRms>(cpu, p);
-+    for (unsigned i = 0; i < slots; ++i)
-+        activate(i, i);
-+    for (unsigned i = slots; i < logical; ++i)
-+        queue.push_back(i);
++    // Explicit markerless starts are parked before the first fetch. Only
++    // jobs that need to execute a real START participate in preparation.
++    unsigned admitted = 0;
++    for (unsigned i = 0; i < logical; ++i) {
++        if (context[i].state == Parked)
++            continue;
++        if (admitted < slots)
++            activate(admitted++, i);
++        else
++            queue.push_back(i);
++    }
 +    inform("VMT_CONFIG slots=%u logical=%u miss=%u state=%u asid=%u "
 +           "ROB=%u IQ=%u LQ=%u SQ=%u",
 +           slots, logical, missCycles, switchCycles, asidCycles,
@@ -906,7 +913,7 @@
 +} // namespace gem5
 --- /dev/null
 +++ b/src/cpu/o3/vmt.hh
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,159 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +// AArch64 SE experiment: precise squash/replay on a long-latency head load.
 +// The SE ThreadContexts hold functional context state, not execution rights.
@@ -989,7 +996,8 @@
 +    const uint32_t roiStart;
 +    const bool ksim;
 +    struct Slice {
-+        Addr entry = 0, stop = 0, resume = 0;
++        Addr entry = 0, stop = 0, resume = 0, start = 0;
++        bool fromEntry = false;
 +        uint64_t budget = 0, hit = 0, seen = 0;
 +        uint64_t path = 14695981039346656037ULL;
 +    };
@@ -1067,7 +1075,7 @@
 +#endif
 --- /dev/null
 +++ b/src/cpu/o3/vmt_roi.cc
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,275 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +// Paired, in-band AArch64 markers for deterministic multi-process SE slices.
 +#include "cpu/o3/vmt.hh"
@@ -1157,9 +1165,14 @@
 +    const Addr pc = inst->pcState().instAddr();
 +    const uint64_t insts = cpu->commitStats[tid]->numInsts.value();
 +    if (ksim) {
-+        const auto &s = slices[tid];
-+        fatal_if(!roiLive && (pc != s.entry || insts != 0),
-+                 "KSIM T%u first marker must retire at entry %#x", tid, s.entry);
++        auto &s = slices[tid];
++        if (!roiLive) {
++            // A launcher can retire arbitrary work before its START. Only
++            // the marker that actually commits defines the resume address.
++            fatal_if(s.fromEntry || (!insts && pc != s.entry),
++                     "KSIM T%u invalid first marker at %#x", tid, pc);
++            s.start = pc;
++        }
 +        fatal_if(roiLive && word != roiStart && (s.stop || s.budget),
 +                 "KSIM T%u reached a reset before the declared boundary", tid);
 +    }
@@ -1233,7 +1246,7 @@
 +VMT::setupKsim(const BaseO3CPUParams &p)
 +{
 +    fatal_if(roiStart != Dump || logical != p.workload.size(),
-+             "KSIM requires entry dump markers and independent workloads");
++             "KSIM requires the dump START convention and independent workloads");
 +    for (unsigned i = 0; i < logical; ++i) {
 +        const auto &pp =
 +            static_cast<const ProcessParams &>(p.workload[i]->params());
@@ -1247,6 +1260,16 @@
 +        s.stop = win[2];
 +        s.hit = win[3];
 +        s.resume = win[4];
++        s.fromEntry = pp.ksimStartAtEntry;
++        if (s.fromEntry) {
++            fatal_if(s.resume, "KSIM T%u cannot redirect a markerless start", i);
++            // There is no synthetic instruction, so the first real one will
++            // be fetched, executed and counted after the common barrier.
++            context[i].state = Parked;
++            ++starts;
++            inform("VMT_KSIM ENTRY tid=%u tick=%llu pc=%#x", i, curTick(),
++                   s.entry);
++        }
 +        inform("VMT_KSIM CONFIG tid=%u entry=%#x budget=%llu stop=%#x "
 +               "hit=%llu resume=%#x", i, s.entry, s.budget, s.stop,
 +               s.hit, s.resume);
@@ -1265,13 +1288,26 @@
 +            next.set(s.resume);
 +        return false;
 +    }
-+    if (!roiLive || (inst->isMicroop() && !inst->isLastMicroop()))
++    if (inst->isMicroop() && !inst->isLastMicroop())
 +        return false;
 +
 +    const Addr pc = inst->pcState().instAddr();
++    const auto word = uint32_t(inst->staticInst->getEMI());
 +    const uint64_t count = cpu->commitStats[tid]->numInsts.value();
++    if (!roiLive) {
++        if (count == 1) {
++            fatal_if(pc != s.entry, "KSIM T%u launched at %#x, expected %#x",
++                     tid, pc, s.entry);
++            inform("VMT_KSIM PRE tid=%u tick=%llu pc=%#x", tid, curTick(), pc);
++        }
++        fatal_if(word == 0x14000000,
++                 "KSIM T%u reached a self-branch at %#x before START. "
++                 "Use --start-at-entry only for an unmarked slice", tid, pc);
++        return false;
++    }
 +    if (count == 1) {
-+        const Addr expected = s.resume ? s.resume : s.entry + 4;
++        const Addr expected = s.fromEntry ? s.entry :
++            (s.resume ? s.resume : s.start + 4);
 +        fatal_if(pc != expected,
 +                 "KSIM T%u resumed at %#x, expected %#x", tid, pc, expected);
 +        inform("VMT_KSIM FIRST tid=%u tick=%llu pc=%#x", tid, curTick(), pc);
@@ -1279,7 +1315,6 @@
 +    // Cheap deterministic check for different dynamic instruction streams.
 +    // Each architectural instruction contributes exactly once, after commit.
 +    s.path = (s.path ^ pc) * 1099511628211ULL;
-+    const auto word = uint32_t(inst->staticInst->getEMI());
 +    s.path = (s.path ^ word) * 1099511628211ULL;
 +    fatal_if(word == 0x14000000 && pc != s.stop,
 +             "KSIM T%u reached a self-branch at %#x before the boundary, "
@@ -1797,10 +1832,11 @@
          // There may be parts of a segment which aren't included in the
 --- a/src/sim/Process.py
 +++ b/src/sim/Process.py
-@@ -70,6 +70,9 @@
+@@ -70,6 +70,10 @@
      cmd = VectorParam.String("command line (executable plus arguments)")
      env = VectorParam.String([], "environment settings")
      cwd = Param.String(getcwd(), "current working directory")
++    ksimStartAtEntry = Param.Bool(False, "Measure from the first real instruction, without a START opcode")
 +    ksimWindow = VectorParam.UInt64([], "Entry, instruction count, stop PC, hit number, resume PC")
 +    ksimMaps = VectorParam.UInt64([], "File offset, VA and length for additional raw slice ranges")
 +    ksimRegs = VectorParam.UInt64([], "Initial scalar register index/value pairs")
