@@ -1,5 +1,7 @@
 # 跨进程 VMT · gem5 ARM O3
 
+> **快速切换设计评审**　[查看技术方案](docs/arm64-fast-switch.md) 或在本地浏览器[打开交互评审页](docs/arm64-fast-switch.html)。本分支仅新增设计文档。下文的 `run.sh` 仍运行原有 VMT 实验。
+
 在单核 ARM O3、两个执行槽上，测量同一批进程分别采用 FIFO 和 VMT 时的总周期。可直接运行仓库里的 8 组合成负载，也可以换成自己的 AArch64 程序。
 
 ## 第一次运行
