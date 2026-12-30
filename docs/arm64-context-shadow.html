@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>ARM O3 现场寄存器 · 微架构评审 02</title>
+<title>进程切回来时，怎样更快恢复现场？ · ARM O3 硬件方案</title>
 <style>
 :root{--bg:#f5f6f3;--paper:#fff;--ink:#132e36;--dark:#112f36;--muted:#4b6269;--line:#d5dfdb;--teal:#086b58;--mint:#d8f3e7;--blue:#295680;--sky:#e7f0fb;--sand:#fff3da;--ochre:#825318;--mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace}
 *{box-sizing:border-box}
@@ -39,8 +39,8 @@ header>.wrap{min-height:66px;padding:12px 0}
 nav{font-size:14px;font-weight:540;display:flex;gap:24px;align-items:center;flex-wrap:wrap}
 nav a{color:var(--muted);text-decoration:none}
 nav a:hover{color:var(--teal);text-decoration:underline}
-.hero{display:grid;grid-template-columns:1fr 280px;gap:42px;align-items:center;padding:42px 0 34px}
-.hero p{font-size:17px;max-width:750px}
+.hero{display:grid;grid-template-columns:1fr 256px;gap:36px;align-items:center;padding:35px 0 28px}
+.hero p{font-size:17px;max-width:815px}
 .hero aside{padding-left:24px;border-left:2px solid #9ab9af;display:grid;gap:6px}
 .hero aside b{font-size:18px}
 .hero aside a{font-size:14px;width:max-content}
@@ -48,6 +48,40 @@ section{margin-bottom:54px;scroll-margin-top:20px}
 .section-title{margin:0 0 17px;display:flex;gap:14px;align-items:baseline}
 .idx{color:var(--teal);font:600 15px/1 var(--mono);letter-spacing:.035em}
 .panel{background:var(--paper);border:1px solid var(--line);border-radius:15px;overflow:hidden;box-shadow:0 3px 8px #122a3505}
+#basics{margin-bottom:35px}
+.intro-line{margin:-6px 0 16px}
+.diagrams{display:grid;grid-template-columns:1fr 1fr}
+.diagrams article{padding:20px 24px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.diagrams article+article{border-left:1px solid var(--line)}
+.diagrams h3{font-size:20px}
+.diagrams h3 span{color:var(--teal)}
+.keep{white-space:nowrap}
+button.jump:focus-visible{border-radius:2px}
+.diagrams p,.takeaway{font-size:15px}
+.diagrams p.small{font-size:14px}
+.map{margin-top:auto;padding:2px 0;display:grid;align-items:stretch;grid-template-columns:39px repeat(4,minmax(0,1fr));gap:6px 10px;text-align:center}
+.map>span{font-size:12px;align-self:center;color:var(--muted)}
+.map>strong{font:600 15px var(--mono);align-self:center;text-align:left}
+.map b,.map i{display:flex;justify-content:center;align-items:center;padding:8px 0;border-radius:6px;font:600 18px/1.15 var(--mono);background:var(--sky);color:var(--blue);position:relative}
+.map.timeline{column-gap:22px}
+.timeline b+b:before{content:"→";position:absolute;left:-22px;width:22px;color:#617d84;font:normal 15px/1 sans-serif}
+.map .now{color:var(--teal);background:var(--mint);box-shadow:inset 0 0 0 1px #79beaa}
+.map i{font-family:inherit;font-size:13px;font-weight:400;color:#60727a;background:#f6f8f6;border:1px dashed #b8c8c4}
+.takeaway{padding:15px 24px;background:#e7f4ec;color:#22554c;border-top:1px solid #d7eadf}
+.takeaway strong{color:#074e41}
+.scenario{padding:11px 22px 13px;background:#f3f8f6;border-top:1px solid #e2ece6;color:#284b49;font-size:15px}
+.context-count{display:flex;flex-wrap:wrap;gap:3px 15px;justify-content:space-between;align-items:baseline;font-size:14px;margin-top:13px;border-top:1px solid #e1e9e6;padding-top:12px}
+.context-count b{color:var(--teal);font-weight:640}
+.context-count span{color:var(--muted)}
+#demo{scroll-margin-top:14px}
+.jump{font-size:14px;font-weight:580;color:var(--teal);text-decoration:underline;text-underline-offset:3px}
+.jump:hover{color:#044336}
+.examples{margin-top:17px}
+.examples p{font-size:15px}
+.examples h3{margin-bottom:7px}
+.examples article{border-top:1px solid var(--line);padding:17px 20px}
+.examples article:first-child{border-top:none}
+.examples .flex{align-items:baseline;margin-bottom:3px}
 .tabs{display:flex;align-items:center;flex-wrap:wrap;padding:16px 22px;gap:12px 22px}
 .group{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .label{font-size:14px;font-weight:600;color:var(--muted)}
@@ -152,6 +186,9 @@ footer{border-top:1px solid var(--line);padding:20px 0 36px;font-size:13px}
 footer a{color:var(--muted)}
 [hidden]{display:none!important}
 @media(max-width:1050px){
+  .diagrams article{padding:17px}
+  .map.timeline{column-gap:18px}
+  .timeline b+b:before{left:-18px;width:18px}
   .layout{grid-template-columns:1fr;gap:15px}
   .layout .stat{display:grid;align-items:center;grid-template-columns:auto auto 1fr;gap:8px 17px;border-top:1px solid #35555c;box-shadow:none;padding:13px 0 0}
   .stat .number{font-size:33px;grid-column:1;grid-row:1/3;align-self:center}
@@ -164,6 +201,9 @@ footer a{color:var(--muted)}
   .mini td,.mini th{padding-right:20px}
 }
 @media(max-width:830px){
+  .diagrams{grid-template-columns:1fr}
+  .diagrams article+article{border-left:none;border-top:1px solid var(--line)}
+  .takeaway,.scenario{padding:13px 17px}
   header>.wrap{padding:15px 0}
   nav{gap:14px}
   .hero{grid-template-columns:1fr;gap:18px;padding:30px 0}
@@ -173,6 +213,7 @@ footer a{color:var(--muted)}
   .tabs{padding:15px 16px}
   .machine{padding:17px}
   .lane{grid-template-columns:27px 78px 18px 1fr 18px 107px;gap:6px}
+  .path{font-size:18px}
   .dest,.bank,.from{font-size:17px;gap:4px}
   .bank{flex-direction:column}
   .steps{grid-template-columns:1fr auto;gap:14px}
@@ -186,6 +227,18 @@ footer a{color:var(--muted)}
   section{margin-bottom:39px}
 }
 @media(max-width:640px){
+  .map{grid-template-columns:25px repeat(4,minmax(0,1fr));gap:5px}
+  .map.timeline{column-gap:15px}
+  .timeline b+b:before{left:-15px;width:15px;font-size:12px}
+  .map b,.map i{min-height:36px}
+  .map>span{font-size:11px}
+  .diagrams h3{font-size:18px}
+  .diagrams article,.examples article{padding:15px}
+  .examples .flex{gap:0 12px;margin-bottom:6px}
+  .examples h3{font-size:16px}
+  .scenario{font-size:14px}
+  #modes{display:grid;grid-template-columns:repeat(2,1fr);width:100%}
+  .tabs .group:first-child{width:100%}
   body{font-size:15px}
   nav{font-size:13px;gap:7px 17px}
   header>.wrap{gap:9px}
@@ -245,7 +298,7 @@ footer a{color:var(--muted)}
 @media print{
   body{background:#fff;font-size:11pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .wrap{width:100%}
-  nav,.step-buttons,.tabs,.action{display:none}
+  nav,.step-buttons,.tabs,.action,.jump{display:none}
   section{margin-bottom:24px}
   .panel,article,tr{break-inside:avoid}
   .hero{padding:18px 0}
@@ -257,56 +310,87 @@ footer a{color:var(--muted)}
 <body>
 <header><div class="wrap flex between">
   <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>ARM O3 微架构评审 <span class="over">/ 02</span></div>
-  <nav aria-label="页面导航"><a href="#demo">切换演示</a><a href="#change">硬件改动</a><a href="#results">验证结果</a><a href="#measure">测试计划</a><a href="arm64-fast-switch.html">软件对照 ↗</a></nav>
+  <nav aria-label="页面导航"><a href="#basics">先看例子</a><a href="#demo">切换演示</a><a href="#change">硬件改动</a><a href="#results">读懂结果</a><a href="#measure">测试计划</a><a href="arm64-fast-switch.html">软件对照 ↗</a></nav>
 </div></header>
 <main class="wrap">
   <div class="hero">
     <div>
       <div class="over">AARCH64　/　1 CORE　/　SMT2　/　LINUX v6.12</div>
-      <h1>给 ARM O3 加一组现场寄存器</h1>
-      <p>Linux 保存任务时，硬件把 13 个值同时留在核内。下次切回时，如果副本仍有效，<strong>恢复指令可以直接从寄存器取数</strong>。建议先给每个硬件线程留两份，全核数据共 416 B。</p>
+      <h1>进程切回来时，怎样更快恢复现场？</h1>
+      <p>进程 A 等 API 回复，Linux 先让 C 运行。切走 A 时，内核要保存一组寄存器值，方便稍后从原处继续运行。这组值就是这里说的<strong>现场</strong>。我们的改动是<strong>用核内新增的寄存器多留一份副本</strong>。等 A 就绪、Linux 再次选中它时，就有机会更早取回这些值。</p>
     </div>
     <aside>
-      <b>独立 RTL 验证通过</b>
-      <span class="small">已做功能仿真与结构综合<br>尚未接入 gem5，暂无周期收益</span>
+      <b>硬件模块已通过功能测试</b>
+      <span class="small">验证了哪些读取能命中副本。<br>尚未接入 gem5，实际提速待测。</span>
       <a href="../hardware/arm64-context/context_shadow.sv">查看 SystemVerilog 源码 ↗</a>
     </aside>
   </div>
+  <section id="basics">
+    <div class="section-title"><span class="idx">01</span><h2>用 4 个进程看懂<span class="keep">“轮转”</span>和<span class="keep">“每线程 4 份”</span></h2></div>
+    <p class="intro-line">一颗物理核心支持两个硬件线程（SMT2），图中叫 <strong>H0、H1</strong>。<strong>A、B、C、D</strong> 代表四个单线程进程。每个硬件线程一次运行一个进程，全核最多同时运行两个。</p>
+    <div class="panel">
+      <div class="diagrams">
+        <article>
+          <h3><span>轮转</span>时，谁在运行？</h3>
+          <p>进程按固定顺序轮流运行，排到最后再回到第一个。这个例子里，H0 在 A 和 C 之间来回切，H1 在 B 和 D 之间来回切。</p>
+          <div class="map timeline" role="img" aria-label="从左往右，一开始运行 A 和 B，第一轮后运行 C 和 D，第二轮后回到 A 和 B，第三轮后又是 C 和 D。">
+            <span></span><span>一开始</span><span>第 1 轮后</span><span>第 2 轮后</span><span>第 3 轮后</span>
+            <strong>H0</strong><b>A</b><b>C</b><b class="now">A</b><b>C</b>
+            <strong>H1</strong><b>B</b><b>D</b><b class="now">B</b><b>D</b>
+          </div>
+          <p class="small">从左往右读。这里把 H0 和 H1 各切换一次合称为<strong>一轮</strong>，一轮共两次切换。绿色列是第 2 轮结束时正在运行的进程。</p>
+        </article>
+        <article>
+          <h3><span>每线程 4 份</span>，能存下什么？</h3>
+          <p>这里的“线程”指硬件线程。H0、H1 各有 4 格，每格能存一个进程上次切走时的现场。看同一例子的<strong>第 2 轮结束时</strong>，每行只用了两格。</p>
+          <div class="map" role="img" aria-label="第 2 轮结束后，H0 留有 A 和 C 的现场，另有两个空格。H1 留有 B 和 D 的现场，另有两个空格。">
+            <span></span><span>第 1 格</span><span>第 2 格</span><span>第 3 格</span><span>第 4 格</span>
+            <strong>H0</strong><b class="now">A</b><b>C</b><i>空</i><i>空</i>
+            <strong>H1</strong><b class="now">B</b><b>D</b><i>空</i><i>空</i>
+          </div>
+          <p class="small">绿色格是刚读过的副本，读完仍可保留。每份含 13 个 64 位值，共 104 字节。全核最多留 <strong class="keep">2 × 4 = 8 份</strong>，共 832 字节数据。同时运行的进程仍是两个。</p>
+        </article>
+      </div>
+      <p class="takeaway"><strong>为什么建议先试每线程 2 份？</strong> 只看 H0。第 1 轮 A 切给 C，硬件记下 A。第 2 轮 C 切回 A，Linux 先保存 C，再恢复 A。只有 1 格时，C 会覆盖 A。有 2 格时，A 和 C 各占一格，A 还能直接读回来。给 4 格时，另外两格在这个例子里一直空着。</p>
+    </div>
+  </section>
   <section id="demo">
-    <div class="section-title"><span class="idx">01</span><h2>保存当前任务后，还能找回谁？</h2></div>
+    <div class="section-title"><span class="idx">02</span><h2 id="demoTitle" tabindex="-1">改变容量，同一次切换会怎样？</h2></div>
+    <p class="intro-line" id="instruction">先看 4 进程轮转的第 2 轮。选 1 份看 A 怎么被覆盖，再选 2 份或 4 份看它能否保留。改容量时，演示会停在同一轮。</p>
     <noscript><p class="note">逐轮演示需要 JavaScript。下方硬件清单、验证结果与复现方法可以直接阅读。</p></noscript>
     <figure>
       <div class="panel">
         <div class="tabs flex between">
           <div class="group"><span class="label">任务顺序</span>
             <div class="toggle" id="modes" role="group" aria-label="任务顺序">
-              <button data-id="four" aria-pressed="true">4 轮转</button>
-              <button data-id="eight" aria-pressed="false">8 轮转</button>
-              <button data-id="pairs" aria-pressed="false">8 分组</button>
-              <button data-id="loss" aria-pressed="false">4 逐出</button>
+              <button data-id="four" aria-pressed="true">4 进程轮转</button>
+              <button data-id="eight" aria-pressed="false">8 进程轮转</button>
+              <button data-id="pairs" aria-pressed="false">8 进程分组</button>
+              <button data-id="loss" aria-pressed="false">4 进程＋缓存逐出</button>
             </div>
           </div>
-          <div class="group"><span class="label">每线程现场数</span>
+          <div class="group"><span class="label">每个硬件线程能留</span>
             <div class="toggle" id="counts" role="group" aria-label="每硬件线程的现场份数">
-              <button data-id="1" aria-pressed="false">1</button>
-              <button data-id="2" aria-pressed="true">2</button>
-              <button data-id="4" aria-pressed="false">4</button>
+              <button data-id="1" aria-pressed="false">1 份</button>
+              <button data-id="2" aria-pressed="true">2 份</button>
+              <button data-id="4" aria-pressed="false">4 份</button>
             </div>
           </div>
         </div>
+        <p class="scenario" id="scenario">4 个进程分到两个硬件线程上，每个线程只在两个进程之间交替。</p>
         <div class="machine">
           <div class="layout">
             <div class="lanes">
-              <div class="flex between"><span class="over">ARM O3　/　SMT2</span><span class="info" id="order">H0　A C　·　H1　B D</span></div>
-              <div class="lane title" aria-hidden="true"><span></span><span>保存</span><span></span><span>新增现场寄存器</span><span></span><span>恢复</span></div>
+              <div class="flex between"><span class="over" id="stepTitle">第 2 轮</span><span class="info" id="order">H0　A → C → A　·　H1　B → D → B</span></div>
+              <div class="lane title" aria-hidden="true"><span></span><span>切走</span><span></span><span>保存后留下的副本</span><span></span><span>切入</span></div>
               <div id="rows"></div>
-              <div class="flex legend"><span><i></i>本轮写入</span><span><i></i>寄存器命中</span><span><i></i>回原加载路径</span></div>
+              <div class="flex legend"><span><i></i>刚写入副本</span><span><i></i>从副本恢复</span><span><i></i>按原方式恢复</span></div>
             </div>
             <div class="stat" id="stat">
-              <strong>全程完整命中</strong>
+              <strong>全部 16 轮的完整命中</strong>
               <div class="number"><b id="hits">30</b><span>/ 32</span></div>
-              <div class="info">两线程各切换 16 次</div>
-              <div class="data">全核数据 <strong class="mono" id="bytes">416 B</strong></div>
+              <div class="info" id="perThread">H0 命中 15 次，H1 命中 15 次</div>
+              <div class="data">全核容量 <strong class="mono" id="bytes">416 B</strong></div>
               <div class="info last" id="flops">含元数据共 3,526 位</div>
             </div>
           </div>
@@ -321,19 +405,24 @@ footer a{color:var(--muted)}
               <button class="action primary" id="next">下一轮</button>
             </div>
           </div>
-          <div class="trace" aria-live="polite" aria-atomic="true"><strong id="eventTitle">H0　C → A</strong><p id="explain">C 写入第二份，A 的现场仍在。恢复 A 的 7 笔读取都可命中。</p></div>
+          <div aria-live="polite" aria-atomic="true">
+            <div class="trace"><strong id="eventTitle">H0　C → A</strong><p id="explain">C 写入第 2 格，A 的现场仍在第 1 格。恢复 A 的 7 次读取都能命中。</p></div>
+            <div class="context-count"><b id="capacity">全核容量为 2 个硬件线程 × 2 份 × 104 字节 = 416 字节</b><span id="summary">16 轮共 32 次切换，只有第 1 轮的两次没命中。</span></div>
+          </div>
         </div>
       </div>
-      <figcaption class="small caption">每轮分别展示 H0、H1 各一次切换，测试台按顺序发送两组事件。绿色轮次代表两个线程都完整命中，浅黄色代表都回原路径。每次先保存再恢复，每个任务的地址按 4 KiB 对齐。“4 逐出”会在每次保存后立即逐出首行。<strong>命中次数不能直接换算成提速百分比。</strong></figcaption>
+      <figcaption class="caption"><strong>怎么看这两个数字？</strong> 恢复 13 个值要读 7 次，前 6 次各读两个，最后一次读一个。<strong>7/7</strong> 表示 7 次都从副本取到数据，记为 1 次完整命中。16 轮 × 2 个硬件线程共 32 次切换，<strong id="ratio">30/32</strong> <span id="meaning">表示其中 30 次完整命中。</span><strong>这个比例不代表节省的时间。</strong></figcaption>
+      <p class="small caption">这里的轮转是为了方便对照而指定的进程顺序。实际 Linux 可能挑选别的进程。测试台依次发送 H0、H1 的切换事件，每次先完整保存再恢复，现场地址按 4 KiB 对齐。绿色轮次表示两边都命中，浅黄色表示两边都按原方式读取。未命中时仍然能正常恢复进程。</p>
     </figure>
   </section>
   <section id="change">
-    <div class="section-title"><span class="idx">02</span><h2>微架构改在哪里？</h2></div>
+    <div class="section-title"><span class="idx">03</span><h2>硬件到底帮 Linux 省了哪一步？</h2></div>
+    <p class="intro-line">原来，Linux 把 A 的现场写到内存中的任务对象，切回来时再通过缓存读取。现在仍然照常写入，<strong>多了一条从核内副本返回数据的路径</strong>。只有这条路径更快，且处理器原本在等这些值时，整次切换才可能缩短。</p>
     <div class="panel">
       <div class="arch">
-        <article><span class="tag">保留</span><h3>Linux 选好下一任务</h3><p>等 API、网络接收、futex 睡眠、时间片到期都可能触发调度。只有切给其他任务后，才会进入保存与恢复路径。硬件无需识别等待原因。</p></article>
-        <article><span class="tag add">新增 · 写</span><h3>旁路留一份数据</h3><p>译码识别首条保存指令。在 L1D 写入生效时，同步记下物理地址和写入的数据。原来 6 条 STP 和 1 条 STR 仍然执行，收齐 13 个值才允许读取。</p></article>
-        <article><span class="tag add">新增 · 读</span><h3>命中时提前返回</h3><p>通过原有翻译、访存顺序和权限检查后，按硬件线程和物理地址匹配。一次最多返回 128 位。未命中或任何相关行失效，继续走原来的加载路径。</p></article>
+        <article><span class="tag">保留</span><h3>Linux 决定谁接着跑</h3><p>等 API、收网络包、等待 futex 或时间片到期时，Linux 可能让 A 暂停、让 C 接手。这个方案只在实际切换时起作用，无法缩短远端 API 的响应时间。</p></article>
+        <article><span class="tag add">新增 · 写</span><h3>切走 A 时记下副本</h3><p>硬件识别第一条保存指令。当数据写入一级数据缓存（L1D）时，新增的寄存器也记下数据和对应的物理地址。收齐 13 个值后才允许使用这份副本。</p></article>
+        <article><span class="tag add">新增 · 读</span><h3>切回 A 时查找副本</h3><p>原有地址翻译、权限和读写顺序检查仍然执行。硬件按线程和物理地址查找副本，找到就用它返回数据。若对应缓存行被移出或改写，旧副本作废，改走原来的加载路径。</p></article>
       </div>
       <div class="registers">
         <div class="flex between"><strong>一份现场包含哪些值</strong><span class="small mono">6 × 128 bit + 1 × 64 bit = 104 B</span></div>
@@ -341,7 +430,7 @@ footer a{color:var(--muted)}
           <div><b>x19</b><b>x20</b></div><div><b>x21</b><b>x22</b></div><div><b>x23</b><b>x24</b></div>
           <div><b>x25</b><b>x26</b></div><div><b>x27</b><b>x28</b></div><div><b>x29</b><b>SP</b></div><div><b>LR</b></div>
         </div>
-        <p class="small">每格 64 位。x29 是帧指针，内核 SP 经 x9 中转，LR 是内核续执行地址。原有 6 条 LDP 和 1 条 LDR 至少需要 7 次读服务。单个寄存器装不下整份现场，直接交换完整用户态寄存器组还会涉及重命名、异常回滚与迁移。</p>
+        <p class="small">这里把一份现场放大来看。图中每个值占 64 位，x29 是帧指针，SP 记录内核栈的位置，LR 指向内核继续执行的地方。原有 6 条 LDP 和 1 条 LDR 仍要执行，至少需要 7 次读取。进程的用户态寄存器和地址空间等其他状态仍由原机制管理。</p>
       </div>
     </div>
     <div class="panel table-wrap compare">
@@ -358,20 +447,20 @@ footer a{color:var(--muted)}
     <p class="small caption">参考参数来自仓库的 <a href="../experiment.py">experiment.py</a> 和 <a href="../runner/validate.py">配置核验</a>。当前独立 RTL 只包含提示译码和副本模块。提示沿流水线传递、写入与失效接线、权限资格、读端口仲裁仍待接入具体的核。</p>
   </section>
   <section id="results">
-    <div class="section-title"><span class="idx">03</span><h2>两份够用吗？</h2></div>
+    <div class="section-title"><span class="idx">04</span><h2>为什么 4 进程能命中 30 次，8 进程却可能一次也没有？</h2></div>
     <div class="grid2">
       <div class="panel mini">
-        <h3>32 次交接中完整命中的次数</h3>
+        <h3>每个硬件线程留几份，32 次切换能命中几次？</h3>
         <div class="table-wrap">
           <table aria-label="每线程不同容量下的 RTL 完整恢复数"><thead><tr><th>切换序列</th><th>1 份</th><th class="mark">2 份</th><th>4 份</th></tr></thead>
           <tbody id="fixedResults">
-            <tr data-id="four"><td>4 任务轮转</td><td>0</td><td class="mark">30</td><td>30</td></tr>
-            <tr data-id="eight"><td>8 任务轮转</td><td>0</td><td class="mark">0</td><td>26</td></tr>
-            <tr data-id="pairs"><td>8 任务分组交替</td><td>0</td><td class="mark">16</td><td>26</td></tr>
-            <tr data-id="loss"><td>4 任务保存后逐出</td><td>0</td><td class="mark">0</td><td>0</td></tr>
+            <tr data-id="four"><td>4 进程轮转</td><td>0</td><td class="mark">30</td><td>30</td></tr>
+            <tr data-id="eight"><td>8 进程轮转</td><td>0</td><td class="mark">0</td><td>26</td></tr>
+            <tr data-id="pairs"><td>8 进程分组</td><td>0</td><td class="mark">16</td><td>26</td></tr>
+            <tr data-id="loss"><td>4 进程＋缓存逐出</td><td>0</td><td class="mark">0</td><td>0</td></tr>
           </tbody></table>
         </div>
-        <p class="small">列标题为每硬件线程的现场份数，统计范围为两个线程之和。分组交替时，H0 按 A C A C E G E G 重复，H1 按 B D B D F H F H 重复。先保存当前任务的顺序使一份配置很容易覆盖恢复目标。</p>
+        <p class="small">每格的分母都是 32 次切换。比如第一行绿色的 30，表示 4 进程轮转、每个硬件线程留 2 份时，H0 和 H1 合计完整命中 30 次。绿色标出建议先试的容量。</p>
       </div>
       <div class="panel mini">
         <h3>单核新增存储和选择逻辑</h3>
@@ -386,10 +475,28 @@ footer a{color:var(--muted)}
         <p class="small">Yosys 0.52 通用综合。总位数含标签、进度和替换位。MUX 是单比特选择器计数，只反映部分组合逻辑。不含外部集成、ECC 或布线，无法直接推算面积、功耗和最高频率。</p>
       </div>
     </div>
-    <p class="note"><strong>两份适合频繁来回切换的任务。</strong> 8 个任务严格轮转时，换到每线程四份才保得住前一圈的数据。若任务睡眠期间对应的 L1D 行已被逐出，扩容也无济于事。即使命中，只有提前返回的数据缩短了整次切换的关键路径，才会有实际收益。</p>
+    <div class="panel examples">
+      <article>
+        <div class="flex between"><h3>4 进程轮转，每线程 2 份，为什么是 30/32？</h3><button class="jump" data-mode="four" data-size="2" data-turn="2">回放第 2 轮 ↑</button></div>
+        <p>H0 在 A、C 之间轮换，H1 在 B、D 之间轮换。第 1 轮刚开始，还没有 C 和 D 的副本，两次都得按原方式读取。从第 2 轮起，每个线程的两格都够用。剩下 15 轮，每轮命中两次，共 15 × 2 = <strong>30 次</strong>。</p>
+      </article>
+      <article>
+        <div class="flex between"><h3>8 进程轮转，为什么从 0/32 变成 26/32？</h3><div class="flex"><button class="jump" data-mode="eight" data-size="2" data-turn="4">对比第 4 轮的 2 份 ↑</button><button class="jump" data-mode="eight" data-size="4" data-turn="4">看同一轮的 4 份 ↑</button></div></div>
+        <p>H0 依次运行 <strong>A → C → E → G → A</strong>。只有 2 格时，先记下 A、C，第 3 轮保存 E 就把 A 覆盖了。第 4 轮想恢复 A 时已经找不到，后面每次都一样。改成 4 格，A、C、E、G 都能留下。两个线程各只有最初 3 次没命中，共 (16 − 3) × 2 = <strong>26 次</strong>。</p>
+      </article>
+      <article>
+        <div class="flex between"><h3>同样 8 个进程，每线程 2 份，分组后为什么是 16/32？</h3><button class="jump" data-mode="pairs" data-size="2" data-turn="2">看分组后的第 2 轮 ↑</button></div>
+        <p>H0 先让 A、C 来回跑，再换 E、G，顺序是 A → C → A → C → E → G → E → G，之后重复。H1 的两组是 B、D 和 F、H。每 8 次切换里，组内来回切能命中 4 次。两个线程各重复两遍，共 4 × 2 × 2 = <strong>16 次</strong>。</p>
+      </article>
+      <article>
+        <div class="flex between"><h3>4 进程加上缓存逐出，为什么增大容量也没用？</h3><button class="jump" data-mode="loss" data-size="4" data-turn="2">看副本失效 ↑</button></div>
+        <p>“逐出”指数据被移出一级数据缓存。这里故意在每次保存后立即移出现场所在的第一条缓存行。为了避免读到旧数据，硬件随即让整份副本失效。即使每线程有 4 格，也只能按原方式恢复，命中 <strong>0 次</strong>。</p>
+      </article>
+    </div>
+    <p class="note"><strong>选择容量时，要看切回来之前还要保存几个不同的进程。</strong> 在这组测试里，两个进程来回切，每线程两份就够。四个进程依次跑完才切回来，就需要四份。真实负载还要看一级缓存能不能保留这组数据，以及更早返回数据能不能缩短整次切换。</p>
   </section>
   <section id="measure">
-    <div class="section-title"><span class="idx">04</span><h2>怎样测出真实收益？</h2></div>
+    <div class="section-title"><span class="idx">05</span><h2>怎样测出真实收益？</h2></div>
     <div class="plan">
       <article><h3>先观察真实内核</h3><p>用 gem5 v25.1.0.1 的 ARM O3 单线程全系统模式启动 Linux v6.12。记录保存和恢复顺序、物理地址、命中原因、逐出和 SP/LR 可用时刻，核实能省的周期。</p></article>
       <article><h3>在相同工作量下比较</h3><p>对比原核、只记录不返回、每线程 1 / 2 / 4 份。按实际延迟付出查找和冲突代价。测独立进程、同进程线程、futex、网络、模拟 API、时间片以及纯计算对照。</p></article>
@@ -418,21 +525,35 @@ const sequences = {
   four: ['AC', 'BD'], eight: ['ACEG', 'BDFH'],
   pairs: ['ACACEGEG', 'BDBDFHFH'], loss: ['AC', 'BD']
 };
+const descriptions = {
+  four: '4 个进程平均分到两个硬件线程上。H0 只在 A、C 之间交替，H1 只在 B、D 之间交替。',
+  eight: '8 个进程平均分到两个硬件线程上。每个线程要依次运行 4 个进程，才能回到最初的进程。第 4 轮第一次切回 A 和 B。',
+  pairs: '8 个进程两两分组。H0 先让 A、C 来回切换，再让 E、G 来回切换。H1 同样轮流运行 B、D 和 F、H 两组。',
+  loss: '顺序与 4 进程轮转相同。每次保存后，测试台立即把现场的第一条缓存行移出一级数据缓存，刚写下的副本随之失效。'
+};
+const instructions = {
+  four: el('instruction').textContent,
+  eight: '点第 4 轮看 G 切回 A。先选 2 份，看看 A 在哪一轮被覆盖。再选 4 份，看同一次切换能不能找到 A。',
+  pairs: '选 2 份，比较第 2 轮和第 4 轮。第 2 轮在同一组内切回 A，第 4 轮会换到另一组的 E。',
+  loss: '选第 2 轮，把容量增加到 4 份。即使还有空位，之前已经失效的 A 也无法从副本恢复。'
+};
 let mode = 'four', slots = 2, round = 1;
 
 // Replay only the aligned, fully saved handovers from test_shadow.py.
 // This view has no predictor for latency, contention, or CPU speedup.
 function replay(order, n, loss) {
-  const cells = Array(n).fill(null), history = new Set(), frames = [];
+  const cells = Array(n).fill(null), history = new Set(), removed = new Map(), frames = [];
   let victim = 0;
   for (let k=0;k<16;k++) {
     const prev = order[k % order.length], next = order[(k+1) % order.length];
     const free = cells.findIndex(x => x === null || x === prev);
     const write = free < 0 ? victim : free, old = cells[write];
     victim = (write+1) % n;
+    if (old && old !== prev) removed.set(old,{when:k+1,by:prev});
     cells[write] = loss ? null : prev;
     history.add(prev);
-    frames.push({prev,next,old,write,read:cells.indexOf(next),cold:!history.has(next),cells:cells.slice()});
+    frames.push({prev,next,old,write,read:cells.indexOf(next),cold:!history.has(next),
+                 overwritten:removed.get(next),cells:cells.slice()});
   }
   return frames;
 }
@@ -443,40 +564,49 @@ function lane(frame, tid) {
     const kind = !v ? 'empty' : i === frame.read ? 'read' : i === frame.write ? 'saved' : '';
     const label = !v ? (i === frame.write ? '失效' : '空') :
         kind === 'read' ? '读' : kind === 'saved' ? '写' : '留';
-    return '<div class="bank '+kind+'" aria-label="第 '+(i+1)+' 份 '+(v || '')+label+'">'+
+    return '<div class="bank '+kind+'" role="img" aria-label="第 '+(i+1)+' 格 '+(v || '')+label+'">'+
       (v || '·')+'<span>'+label+'</span></div>';
   }).join('');
   return '<div class="lane"><span class="thread">H'+tid+'</span>'+
-    '<div class="from">'+frame.prev+'<span>写入</span></div><span class="path" aria-hidden="true">→</span>'+
+    '<div class="from">'+frame.prev+'<span>保存</span></div><span class="path" aria-hidden="true">→</span>'+
     '<div class="banks" style="--n:'+slots+'">'+banks+'</div><span class="path" aria-hidden="true">→</span>'+
     '<div class="dest '+(hit ? 'read' : 'miss')+'">'+frame.next+'<span>'+
-    (hit ? '命中 7/7' : '原路径')+'</span></div></div>';
+    (hit ? '命中 7/7' : '常规读取')+'</span></div></div>';
 }
 
 function explanation(f) {
-  const {prev,next,old,read,write,cold} = f;
+  const {prev,next,old,read,write,cold,overwritten} = f;
   if (mode === 'loss') return '保存 '+prev+' 后立即逐出首行，整份副本失效。'+next+
-      (cold ? ' 还没有保存过。' : ' 的旧副本在上次保存后也已失效。')+'恢复时走常规加载路径。';
-  const writeInfo = old && old !== prev ? '保存 '+prev+' 覆盖了 '+old+' 的副本。' :
-         old === prev ? '刷新第 '+(write+1)+' 份中的 '+prev+'。' : prev+' 写入第 '+(write+1)+' 份。';
-  if (read >= 0) return writeInfo+next+' 仍在第 '+(read+1)+' 份，7 笔恢复读取均可直接取数。';
-  if (cold) return writeInfo+next+' 尚未在这个线程保存过，第一次恢复走原路径。';
-  if (old === next) return writeInfo+'随后正好要恢复 '+next+'，7 笔读取都回原路径。';
-  return writeInfo+next+' 的副本已在前几轮被替换，7 笔读取都回原路径。';
+      (cold ? ' 还没有保存过。' : ' 的副本在上次保存后也已失效。')+'这次从常规内存路径恢复 '+next+'。';
+  const writeInfo = old && old !== prev ? '把 '+prev+' 存入第 '+(write+1)+' 格，覆盖了 '+old+' 的副本。' :
+         old === prev ? '更新第 '+(write+1)+' 格中 '+prev+' 的副本。' : '把 '+prev+' 的现场存入第 '+(write+1)+' 格。';
+  if (read >= 0) return writeInfo+next+' 的现场仍在第 '+(read+1)+' 格，7 次读取都可从副本取数。';
+  if (cold) return writeInfo+next+' 还没在 H0 上保存过，第一次恢复它只能按原方式取数。';
+  if (old === next) return writeInfo+'紧接着就要恢复 '+next+'，只能按原方式取数。';
+  return writeInfo+next+' 已在第 '+overwritten.when+' 轮被 '+overwritten.by+' 覆盖，这次只能按原方式恢复 '+next+'。';
 }
 
 function render() {
   const seq = sequences[mode];
   const lanes = seq.map(order => replay(order,slots,mode === 'loss'));
-  const hits = lanes.reduce((n,frames) => n+frames.filter(f => f.read>=0).length,0);
+  const totals = lanes.map(frames => frames.filter(f => f.read>=0).length);
+  const hits = totals[0]+totals[1];
   const f = lanes[0][round];
   const allBits = 2 * (slots * (832+45+4) + Math.log2(slots));
-  el('order').textContent = 'H0　'+seq[0].split('').join(' ')+'　·　H1　'+seq[1].split('').join(' ');
+  el('instruction').textContent = instructions[mode];
+  el('scenario').textContent = descriptions[mode];
+  el('stepTitle').textContent = '第 '+(round+1)+' 轮';
+  el('order').textContent = seq.map((s,i) => 'H'+i+'　'+(s+s[0]).split('').join(' → ')).join('　·　');
   el('rows').innerHTML = lanes.map((frames,i) => lane(frames[round],i)).join('');
   el('hits').textContent = hits;
+  el('ratio').textContent = hits+'/32';
+  el('meaning').textContent = hits ? '表示其中有 '+hits+' 次完整命中。' : '表示 32 次都按原方式恢复，切换仍然成功。';
+  el('perThread').textContent = 'H0 命中 '+totals[0]+' 次，H1 命中 '+totals[1]+' 次';
   el('stat').classList.toggle('warn',hits === 0);
   el('bytes').textContent = (208*slots)+' B';
   el('flops').textContent = '含元数据共 '+allBits.toLocaleString('en-US')+' 位';
+  el('capacity').textContent = '全核最多留 '+(2*slots)+' 份，2 个硬件线程 × '+slots+' 份 × 104 字节 = '+(208*slots)+' 字节';
+  el('summary').textContent = '共切换 32 次，'+hits+' 次完整命中，'+(32-hits)+' 次按原方式恢复。';
   el('current').textContent = '第 '+(round+1)+' / 16 轮';
   el('eventTitle').textContent = 'H0　'+f.prev+' → '+f.next;
   el('explain').textContent = explanation(f);
@@ -488,7 +618,8 @@ function render() {
   lanes[0].forEach((frame,k) => {
     const b = el('track').children[k];
     b.classList.toggle('no',frame.read<0);
-    b.title = '第 '+(k+1)+' 轮，H0 '+frame.prev+' → '+frame.next+'，'+(frame.read>=0?'完整命中':'原路径');
+    b.title = '第 '+(k+1)+' 轮，H0 '+frame.prev+' → '+frame.next+'，H1 '+
+      lanes[1][k].prev+' → '+lanes[1][k].next+'，'+(frame.read>=0?'两边完整命中':'两边按原方式恢复');
     b.setAttribute('aria-label',b.title);
     if (round === k) b.setAttribute('aria-current','step');
     else b.removeAttribute('aria-current');
@@ -503,6 +634,14 @@ for(let k=0;k<16;k++){
 }
 for(const b of el('modes').children) b.addEventListener('click',() => {mode=b.dataset.id;render();});
 for(const b of el('counts').children) b.addEventListener('click',() => {slots=Number(b.dataset.id);render();});
+for(const b of document.querySelectorAll('.jump')) b.addEventListener('click',() => {
+  mode=b.dataset.mode;
+  slots=Number(b.dataset.size);
+  round=Number(b.dataset.turn)-1;
+  render();
+  el('demoTitle').focus({preventScroll:true});
+  el('demo').scrollIntoView({block:'start'});
+});
 el('first').addEventListener('click',() => {round=0;render();});
 el('prev').addEventListener('click',() => {round=Math.max(0,round-1);render();});
 el('next').addEventListener('click',() => {round=Math.min(15,round+1);render();});
