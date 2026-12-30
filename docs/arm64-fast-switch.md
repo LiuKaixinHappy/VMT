@@ -1,5 +1,7 @@
 # ARM64 单核双线程的快速任务切换
 
+> 本页保留早期纯软件方案，供后续对照。当前评审请看 [硬件现场副本交互页](arm64-context-shadow.html) 和 [独立 RTL 的设计与验证](../hardware/arm64-context/README.md)。
+
 **设计评审稿 01** · 基于 `27df414` · 目标环境为 ARM O3、SMT2、Linux v6.12 · 尚未实现或测量收益
 
 [打开离线评审页和收益估算器](arm64-fast-switch.html)　·　[现有跨进程 VMT 实现说明](../core/ARCHITECTURE.md)

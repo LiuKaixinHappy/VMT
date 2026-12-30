@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>ARM O3 现场寄存器 · 微架构评审 02</title>
+<style>
+:root{--bg:#f5f6f3;--paper:#fff;--ink:#132e36;--dark:#112f36;--muted:#4b6269;--line:#d5dfdb;--teal:#086b58;--mint:#d8f3e7;--blue:#295680;--sky:#e7f0fb;--sand:#fff3da;--ochre:#825318;--mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.64 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,figure,ul,pre{margin:0}
+h1,h2,h3{line-height:1.3;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:clamp(32px,3.65vw,49px);margin:9px 0 14px;letter-spacing:-.043em}
+h2{font-size:clamp(23px,2.22vw,31px)}
+h3{font-size:18px}
+strong{font-weight:660;color:var(--ink)}
+a{color:var(--teal);text-underline-offset:4px;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+p,li{color:var(--muted)}
+code,.mono,.over,.number{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{font-size:.94em;overflow-wrap:anywhere}
+small,.small{font-size:13px;line-height:1.62;color:var(--muted)}
+.over{font-size:12px;letter-spacing:.095em;font-weight:650;color:var(--teal)}
+button{font:inherit;color:inherit;line-height:1.45;background:none;border:0;cursor:pointer;padding:0;border-radius:6px;transition:color .12s,background .12s}
+button:disabled{cursor:default;opacity:.42}
+:focus-visible{outline:3px solid #4788df;outline-offset:3px}
+.wrap{width:min(1152px,92vw);margin:auto}
+.flex{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.between{justify-content:space-between}
+header{border-bottom:1px solid var(--line)}
+header>.wrap{min-height:66px;padding:12px 0}
+.brand{display:flex;align-items:center;gap:11px;font-weight:700;letter-spacing:.01em}
+.logo{display:grid;grid-template-columns:repeat(2,9px);gap:3px;transform:skewY(-9deg)}
+.logo i{background:#1a4047;height:10px;border-radius:2px}
+.logo i:nth-child(2),.logo i:nth-child(3){background:#199c78}
+nav{font-size:14px;font-weight:540;display:flex;gap:24px;align-items:center;flex-wrap:wrap}
+nav a{color:var(--muted);text-decoration:none}
+nav a:hover{color:var(--teal);text-decoration:underline}
+.hero{display:grid;grid-template-columns:1fr 280px;gap:42px;align-items:center;padding:42px 0 34px}
+.hero p{font-size:17px;max-width:750px}
+.hero aside{padding-left:24px;border-left:2px solid #9ab9af;display:grid;gap:6px}
+.hero aside b{font-size:18px}
+.hero aside a{font-size:14px;width:max-content}
+section{margin-bottom:54px;scroll-margin-top:20px}
+.section-title{margin:0 0 17px;display:flex;gap:14px;align-items:baseline}
+.idx{color:var(--teal);font:600 15px/1 var(--mono);letter-spacing:.035em}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:15px;overflow:hidden;box-shadow:0 3px 8px #122a3505}
+.tabs{display:flex;align-items:center;flex-wrap:wrap;padding:16px 22px;gap:12px 22px}
+.group{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.label{font-size:14px;font-weight:600;color:var(--muted)}
+.toggle{display:flex;flex-wrap:wrap;gap:2px;border-radius:8px;background:#edf1ef;padding:3px}
+.toggle button{padding:7px 13px;font-size:14px;font-weight:560;min-width:40px;white-space:nowrap}
+.toggle button:hover{background:#e0e7e5}
+.toggle button[aria-pressed="true"]{color:white;background:var(--teal);box-shadow:0 2px 4px #093f3022}
+.machine{background:var(--dark);color:#f3f8f6;padding:20px 25px}
+.machine strong{color:inherit}
+.machine .over{color:#8aebc9;letter-spacing:.06em}
+.machine .info{font-size:13px;color:#bed4d7}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 225px;gap:26px;align-items:stretch}
+.lanes{min-width:0}
+.layout .stat{box-shadow:-1px 0 0 #35555c;padding:4px 0 0 24px;display:flex;flex-direction:column;justify-content:center}
+.stat .number{font-size:48px;font-weight:600;letter-spacing:-.04em;line-height:1.35;color:#8cebc7;display:flex;gap:5px;align-items:baseline}
+.stat .number>span{font-size:23px;color:#c2d7d8;font-weight:450;letter-spacing:-.01em}
+.stat .data{font-size:14px;display:flex;justify-content:space-between;gap:5px;flex-wrap:wrap;margin:12px 0 4px;padding-top:12px;border-top:1px solid #35555c;color:#c2d7d8}
+.stat .data strong{color:#fff}
+.stat.warn .number{color:#ffda91}
+.lane{display:grid;grid-template-columns:38px 102px 26px minmax(175px,1fr) 26px 138px;gap:9px;align-items:center}
+.lane+.lane{margin-top:10px}
+.lane.title{font-size:12px;color:#b7cfd3;margin-top:15px;text-align:center}
+.lane.title span:nth-child(4){color:#8cebc7}
+.thread{font:600 15px var(--mono);color:#cee0e2}
+.path{color:#82adaf;font-size:22px;text-align:center}
+.from,.bank,.dest{display:flex;align-items:center;justify-content:center;border-radius:8px;font:540 19px/1 var(--mono);height:51px;gap:8px}
+.from,.dest{background:#20434a;border:1px solid #44626a}
+.from span,.bank span,.dest span{font:500 12px/1.35 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+.bank span{font-size:11px}
+.banks{display:grid;gap:6px;grid-template-columns:repeat(var(--n,2),minmax(0,1fr))}
+.bank{font-size:20px;background:#203f45;border:1px solid #3b5a60}
+.empty{border:1px dashed #507177;background:transparent;color:#96b8ba}
+.saved{color:#c3e1ff;border-color:#81b5e6;background:#21496a}
+.read{color:#b2f5da;border-color:#65d7b2;background:#15514b}
+.dest.miss{color:#f8d9a2;background:#413f33;border-color:#a38d66}
+.dest span{max-width:80px;text-align:left}
+.legend{margin-top:15px;color:#c5d9db;font-size:12px;gap:10px 20px}
+.legend span{display:flex;align-items:center;gap:6px}
+.legend i{height:8px;width:8px;border-radius:2px;background:#9dcaff}
+.legend span:nth-child(2) i{background:#8cebc7}
+.legend span:nth-child(3) i{background:#f9d499}
+.stepping{padding:18px 23px 20px}
+.steps{display:grid;align-items:center;grid-template-columns:auto 1fr auto;gap:20px}
+.step-buttons{display:flex;gap:7px}
+.action{display:inline-flex;gap:7px;justify-content:center;align-items:center;white-space:nowrap;padding:7px 12px;font-weight:590;border:1px solid var(--line);font-size:14px;background:var(--paper)}
+.action:hover:enabled{background:#ecf3ef;border-color:#9db8ae}
+.action.primary{background:var(--teal);color:#fff;border-color:transparent}
+.action.primary:hover:enabled{background:#055849}
+.step-counter{font-size:15px;font-weight:640;white-space:nowrap}
+#track{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:5px}
+#track button{height:31px;font:560 12px/1 var(--mono);border-radius:5px;background:var(--mint);color:#065c4d;border:1px solid transparent}
+#track button.no{background:var(--sand);color:#81541a}
+#track button[aria-current="step"]{outline:2px solid var(--ink);outline-offset:1px;font-weight:760}
+#track button:hover{border-color:#416568}
+.trace{display:flex;align-items:baseline;gap:12px;margin-top:14px;font-size:15px}
+.trace strong{white-space:nowrap;font-size:14px}
+.trace p{color:#334f55}
+.caption{padding-top:12px;max-width:1070px}
+.arch{display:grid;grid-template-columns:1fr 1fr 1fr}
+.arch article{padding:22px 24px}
+.arch article+article{border-left:1px solid var(--line)}
+.tag{display:inline-block;font:650 12px/1.1 var(--mono);border-radius:4px;background:#e8efed;color:#384f56;padding:6px 9px;margin-bottom:12px}
+.tag.add{background:var(--mint);color:var(--teal)}
+.arch h3{margin-bottom:10px}
+.arch p{font-size:15px}
+.registers{padding:19px 24px 24px;border-top:1px solid var(--line)}
+.registers .flex{margin-bottom:12px}
+.regs{display:grid;grid-template-columns:repeat(6,minmax(0,2fr)) minmax(0,1fr);gap:7px}
+.regs>div{display:flex;background:var(--mint);color:#075c4d;border-radius:6px;overflow:hidden}
+.regs b{flex:1;text-align:center;padding:10px 1px;font:600 15px/1.45 var(--mono)}
+.regs b+b{border-left:1px solid #fff}
+.regs>div:last-child,.regs>div:nth-child(6){background:var(--sky);color:var(--blue)}
+.registers p{margin-top:13px}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:15px;line-height:1.58;text-align:left}
+th,td{padding:13px 20px;vertical-align:top;border-bottom:1px solid #e1e9e6}
+th{color:#456064;background:#edf2ef;font-size:14px;font-weight:620}
+td{color:#3f565c}
+td:first-child{font-weight:620;color:var(--ink)}
+tbody tr:last-child td{border-bottom:none}
+.compare{margin-top:17px}
+.compare td:first-child{width:16%}
+.compare td:nth-child(2){width:36%}
+.compare td:nth-child(3),.compare th:nth-child(3){background:#eff8f4;color:#12574c}
+.compare th:nth-child(3){background:#ddefe7}
+.grid2{display:grid;grid-template-columns:1.32fr 1fr;gap:18px;align-items:start}
+.mini h3{padding:19px 20px;font-size:17px}
+.mini td,.mini th{padding:12px 14px}
+.mini td:first-child,.mini th:first-child{padding-left:20px}
+.mini td:not(:first-child),.mini th:not(:first-child){text-align:right;font-family:var(--mono);white-space:nowrap;font-variant-numeric:tabular-nums}
+.mini .mark{background:#e5f5ec;color:var(--teal);font-weight:650}
+.mini .small{padding:14px 20px 18px;border-top:1px solid var(--line)}
+.note{margin-top:17px;padding:16px 20px;border-left:3px solid #cf9839;background:#fbf1de;font-size:15px;color:#674c24}
+.note strong{color:#614718}
+.plan{display:grid;grid-template-columns:repeat(3,1fr);gap:30px;margin-bottom:22px}
+.plan article{border-top:1px solid #afc4be;padding-top:17px}
+.plan p{font-size:15px;margin-top:9px}
+.run{padding:21px 24px}
+.run p{font-size:15px}
+.run pre{margin:14px 0 11px;white-space:pre-wrap;background:var(--dark);color:#adf5d6;font-size:15px;padding:15px 17px;border-radius:7px}
+footer{border-top:1px solid var(--line);padding:20px 0 36px;font-size:13px}
+footer a{color:var(--muted)}
+[hidden]{display:none!important}
+@media(max-width:1050px){
+  .layout{grid-template-columns:1fr;gap:15px}
+  .layout .stat{display:grid;align-items:center;grid-template-columns:auto auto 1fr;gap:8px 17px;border-top:1px solid #35555c;box-shadow:none;padding:13px 0 0}
+  .stat .number{font-size:33px;grid-column:1;grid-row:1/3;align-self:center}
+  .stat .number>span{font-size:18px}
+  .stat>.info{grid-column:2;grid-row:2}
+  .stat .data{margin:0;padding:0;border:0;gap:12px;justify-content:flex-end}
+  .stat>.last{grid-column:3;grid-row:2;text-align:right}
+  .grid2{grid-template-columns:1fr}
+  .hero{gap:25px}
+  .mini td,.mini th{padding-right:20px}
+}
+@media(max-width:830px){
+  header>.wrap{padding:15px 0}
+  nav{gap:14px}
+  .hero{grid-template-columns:1fr;gap:18px;padding:30px 0}
+  .hero aside{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;border-left:0;padding:0}
+  .hero aside b{font-size:15px}
+  .hero p{font-size:16px}
+  .tabs{padding:15px 16px}
+  .machine{padding:17px}
+  .lane{grid-template-columns:27px 78px 18px 1fr 18px 107px;gap:6px}
+  .dest,.bank,.from{font-size:17px;gap:4px}
+  .bank{flex-direction:column}
+  .steps{grid-template-columns:1fr auto;gap:14px}
+  #track{grid-column:1/-1;grid-row:2}
+  .arch,.plan{grid-template-columns:1fr}
+  .plan{gap:16px}
+  .arch article+article{border-left:none;border-top:1px solid var(--line)}
+  .arch article{padding:17px}
+  .arch h3{display:inline-block;margin-left:6px;vertical-align:middle}
+  .compare td,.compare th{padding:11px}
+  section{margin-bottom:39px}
+}
+@media(max-width:640px){
+  body{font-size:15px}
+  nav{font-size:13px;gap:7px 17px}
+  header>.wrap{gap:9px}
+  .hero{padding:24px 0}
+  .hero h1{font-size:clamp(27px,6.45vw,35px)}
+  .hero p{font-size:15px}
+  .machine{padding:15px 12px}
+  .lane{grid-template-columns:24px 45px 12px 1fr 12px 58px;gap:4px}
+  .lane.title{font-size:11px;margin-top:13px}
+  .lane.title span:nth-child(4){font-size:11px}
+  .thread{font-size:13px}
+  .from,.dest,.bank{flex-direction:column;gap:4px;font-size:16px;height:54px;border-radius:5px}
+  .banks{gap:3px}
+  .dest span,.from span,.bank span{font-size:10px}
+  .path{font-size:15px}
+  .legend{gap:6px 13px;font-size:11px}
+  .layout .stat{grid-template-columns:1fr auto;gap:4px 7px}
+  .stat .number{font-size:30px;grid-column:1;grid-row:2}
+  .stat>.info{grid-column:1;grid-row:3;font-size:11px}
+  .stat .data{grid-column:2;grid-row:1;font-size:12px}
+  .stat>.last{grid-column:2;grid-row:2/4;font-size:12px}
+  .tabs{gap:10px;padding:12px}
+  .group{gap:6px}
+  .toggle button{font-size:13px;padding:6px 8px}
+  .toggle{gap:1px}
+  .stepping{padding:14px}
+  .action{padding:6px 8px;font-size:13px}
+  #track{grid-template-columns:repeat(8,minmax(0,1fr));gap:6px}
+  .trace{display:block;margin-top:16px}
+  .trace p{margin-top:4px}
+  .step-counter{font-size:14px}
+  .registers{padding:16px}
+  .regs{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .regs>div:last-child{grid-column:1/-1}
+  .regs b{padding:7px 0;font-size:14px}
+  .mini td,.mini th,.mini td:first-child,.mini th:first-child{font-size:13px;padding:10px 8px}
+  .mini h3,.mini .small,.note,.run{padding:15px}
+  .compare table,.compare tbody,.compare tr,.compare td{display:block}
+  .compare thead{display:none}
+  .compare td,.compare td:first-child,.compare td:nth-child(2){width:100%;font-size:14px;border:0;padding:8px 14px}
+  .compare td:first-child{padding-top:14px;font-size:15px}
+  .compare td:nth-child(2):before{content:"原有　";font-weight:670;color:var(--muted)}
+  .compare td:nth-child(3):before{content:"方案　";font-weight:670;color:var(--teal)}
+  .run pre{font-size:13px;padding:12px 10px}
+  .section-title{gap:9px}
+  h2{font-size:22px}
+  .arch article h3{font-size:16px}
+}
+@media(max-width:365px){
+  .step-buttons{gap:4px}
+  .step-counter{font-size:13px}
+  .action{font-size:12px;padding:7px 5px}
+  .steps{column-gap:7px}
+  .over{letter-spacing:.015em}
+  .lane{grid-template-columns:21px 38px 13px 1fr 13px 51px}
+}
+@media print{
+  body{background:#fff;font-size:11pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .wrap{width:100%}
+  nav,.step-buttons,.tabs,.action{display:none}
+  section{margin-bottom:24px}
+  .panel,article,tr{break-inside:avoid}
+  .hero{padding:18px 0}
+  .machine{padding:16px}
+  h1{font-size:28px}
+}
+</style>
+</head>
+<body>
+<header><div class="wrap flex between">
+  <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>ARM O3 微架构评审 <span class="over">/ 02</span></div>
+  <nav aria-label="页面导航"><a href="#demo">切换演示</a><a href="#change">硬件改动</a><a href="#results">验证结果</a><a href="#measure">测试计划</a><a href="arm64-fast-switch.html">软件对照 ↗</a></nav>
+</div></header>
+<main class="wrap">
+  <div class="hero">
+    <div>
+      <div class="over">AARCH64　/　1 CORE　/　SMT2　/　LINUX v6.12</div>
+      <h1>给 ARM O3 加一组现场寄存器</h1>
+      <p>Linux 保存任务时，硬件把 13 个值同时留在核内。下次切回时，如果副本仍有效，<strong>恢复指令可以直接从寄存器取数</strong>。建议先给每个硬件线程留两份，全核数据共 416 B。</p>
+    </div>
+    <aside>
+      <b>独立 RTL 验证通过</b>
+      <span class="small">已做功能仿真与结构综合<br>尚未接入 gem5，暂无周期收益</span>
+      <a href="../hardware/arm64-context/context_shadow.sv">查看 SystemVerilog 源码 ↗</a>
+    </aside>
+  </div>
+  <section id="demo">
+    <div class="section-title"><span class="idx">01</span><h2>保存当前任务后，还能找回谁？</h2></div>
+    <noscript><p class="note">逐轮演示需要 JavaScript。下方硬件清单、验证结果与复现方法可以直接阅读。</p></noscript>
+    <figure>
+      <div class="panel">
+        <div class="tabs flex between">
+          <div class="group"><span class="label">任务顺序</span>
+            <div class="toggle" id="modes" role="group" aria-label="任务顺序">
+              <button data-id="four" aria-pressed="true">4 轮转</button>
+              <button data-id="eight" aria-pressed="false">8 轮转</button>
+              <button data-id="pairs" aria-pressed="false">8 分组</button>
+              <button data-id="loss" aria-pressed="false">4 逐出</button>
+            </div>
+          </div>
+          <div class="group"><span class="label">每线程现场数</span>
+            <div class="toggle" id="counts" role="group" aria-label="每硬件线程的现场份数">
+              <button data-id="1" aria-pressed="false">1</button>
+              <button data-id="2" aria-pressed="true">2</button>
+              <button data-id="4" aria-pressed="false">4</button>
+            </div>
+          </div>
+        </div>
+        <div class="machine">
+          <div class="layout">
+            <div class="lanes">
+              <div class="flex between"><span class="over">ARM O3　/　SMT2</span><span class="info" id="order">H0　A C　·　H1　B D</span></div>
+              <div class="lane title" aria-hidden="true"><span></span><span>保存</span><span></span><span>新增现场寄存器</span><span></span><span>恢复</span></div>
+              <div id="rows"></div>
+              <div class="flex legend"><span><i></i>本轮写入</span><span><i></i>寄存器命中</span><span><i></i>回原加载路径</span></div>
+            </div>
+            <div class="stat" id="stat">
+              <strong>全程完整命中</strong>
+              <div class="number"><b id="hits">30</b><span>/ 32</span></div>
+              <div class="info">两线程各切换 16 次</div>
+              <div class="data">全核数据 <strong class="mono" id="bytes">416 B</strong></div>
+              <div class="info last" id="flops">含元数据共 3,526 位</div>
+            </div>
+          </div>
+        </div>
+        <div class="stepping">
+          <div class="steps">
+            <span class="step-counter" id="current">第 2 / 16 轮</span>
+            <div id="track" role="group" aria-label="选择轮次"></div>
+            <div class="step-buttons">
+              <button class="action" id="first">回到开头</button>
+              <button class="action" id="prev">上一轮</button>
+              <button class="action primary" id="next">下一轮</button>
+            </div>
+          </div>
+          <div class="trace" aria-live="polite" aria-atomic="true"><strong id="eventTitle">H0　C → A</strong><p id="explain">C 写入第二份，A 的现场仍在。恢复 A 的 7 笔读取都可命中。</p></div>
+        </div>
+      </div>
+      <figcaption class="small caption">每轮分别展示 H0、H1 各一次切换，测试台按顺序发送两组事件。绿色轮次代表两个线程都完整命中，浅黄色代表都回原路径。每次先保存再恢复，每个任务的地址按 4 KiB 对齐。“4 逐出”会在每次保存后立即逐出首行。<strong>命中次数不能直接换算成提速百分比。</strong></figcaption>
+    </figure>
+  </section>
+  <section id="change">
+    <div class="section-title"><span class="idx">02</span><h2>微架构改在哪里？</h2></div>
+    <div class="panel">
+      <div class="arch">
+        <article><span class="tag">保留</span><h3>Linux 选好下一任务</h3><p>等 API、网络接收、futex 睡眠、时间片到期都可能触发调度。只有切给其他任务后，才会进入保存与恢复路径。硬件无需识别等待原因。</p></article>
+        <article><span class="tag add">新增 · 写</span><h3>旁路留一份数据</h3><p>译码识别首条保存指令。在 L1D 写入生效时，同步记下物理地址和写入的数据。原来 6 条 STP 和 1 条 STR 仍然执行，收齐 13 个值才允许读取。</p></article>
+        <article><span class="tag add">新增 · 读</span><h3>命中时提前返回</h3><p>通过原有翻译、访存顺序和权限检查后，按硬件线程和物理地址匹配。一次最多返回 128 位。未命中或任何相关行失效，继续走原来的加载路径。</p></article>
+      </div>
+      <div class="registers">
+        <div class="flex between"><strong>一份现场包含哪些值</strong><span class="small mono">6 × 128 bit + 1 × 64 bit = 104 B</span></div>
+        <div class="regs" aria-label="Linux cpu_context 的 13 个值">
+          <div><b>x19</b><b>x20</b></div><div><b>x21</b><b>x22</b></div><div><b>x23</b><b>x24</b></div>
+          <div><b>x25</b><b>x26</b></div><div><b>x27</b><b>x28</b></div><div><b>x29</b><b>SP</b></div><div><b>LR</b></div>
+        </div>
+        <p class="small">每格 64 位。x29 是帧指针，内核 SP 经 x9 中转，LR 是内核续执行地址。原有 6 条 LDP 和 1 条 LDR 至少需要 7 次读服务。单个寄存器装不下整份现场，直接交换完整用户态寄存器组还会涉及重命名、异常回滚与迁移。</p>
+      </div>
+    </div>
+    <div class="panel table-wrap compare">
+      <table aria-label="逐项微架构改动"><thead><tr><th>部件</th><th>原有 ARM O3 参考配置</th><th>加入现场寄存器后</th></tr></thead>
+      <tbody>
+        <tr><td>执行资源</td><td>1 核，目标 2 GHz、SMT2。8 宽，ROB 192、IQ 64、LQ/SQ 各 32 项。</td><td>仍只执行两个硬件线程。保留乱序调度、提交、物理寄存器堆与重命名。无额外 VMT 执行槽。</td></tr>
+        <tr><td>译码与存储</td><td>内核照常执行 AArch64 保存指令，写入任务对象。</td><td>识别 <code>0xa8815113</code>，给首笔写带一个提示。旁路观察可见写入，每核共享一个 64/128 位写口。</td></tr>
+        <tr><td>数据与标签</td><td>任务的内核对象保留在正常内存层次。</td><td>默认全核 4 份。每份 832 位数据、45 位物理标签、4 位完成进度。每线程另有 1 位替换指针。</td></tr>
+        <tr><td>恢复路径</td><td>通过原有 LSQ 和 L1D 返回加载数据。</td><td>增加标签匹配与数据选择，每核共享一个 128 位读口。保留转发、异常、重放、依赖与写回规则。</td></tr>
+        <tr><td>缓存与一致性</td><td>各 32 KiB 的 L1I / L1D、256 KiB L2，均为 8 路，64 B 行。</td><td>缓存容量不变。任一相关行被逐出、改写或失效，整份作废。无法完整观察写入或安全域变更时清空。</td></tr>
+        <tr><td>跨进程切换</td><td>Linux 更换地址空间并处理扩展状态。</td><td>保留 TTBR、ASID、TLB 维护、屏障、浮点与向量、TLS、PAC 等原路径。进程号不充当物理标签。</td></tr>
+      </tbody></table>
+    </div>
+    <p class="small caption">参考参数来自仓库的 <a href="../experiment.py">experiment.py</a> 和 <a href="../runner/validate.py">配置核验</a>。当前独立 RTL 只包含提示译码和副本模块。提示沿流水线传递、写入与失效接线、权限资格、读端口仲裁仍待接入具体的核。</p>
+  </section>
+  <section id="results">
+    <div class="section-title"><span class="idx">03</span><h2>两份够用吗？</h2></div>
+    <div class="grid2">
+      <div class="panel mini">
+        <h3>32 次交接中完整命中的次数</h3>
+        <div class="table-wrap">
+          <table aria-label="每线程不同容量下的 RTL 完整恢复数"><thead><tr><th>切换序列</th><th>1 份</th><th class="mark">2 份</th><th>4 份</th></tr></thead>
+          <tbody id="fixedResults">
+            <tr data-id="four"><td>4 任务轮转</td><td>0</td><td class="mark">30</td><td>30</td></tr>
+            <tr data-id="eight"><td>8 任务轮转</td><td>0</td><td class="mark">0</td><td>26</td></tr>
+            <tr data-id="pairs"><td>8 任务分组交替</td><td>0</td><td class="mark">16</td><td>26</td></tr>
+            <tr data-id="loss"><td>4 任务保存后逐出</td><td>0</td><td class="mark">0</td><td>0</td></tr>
+          </tbody></table>
+        </div>
+        <p class="small">列标题为每硬件线程的现场份数，统计范围为两个线程之和。分组交替时，H0 按 A C A C E G E G 重复，H1 按 B D B D F H F H 重复。先保存当前任务的顺序使一份配置很容易覆盖恢复目标。</p>
+      </div>
+      <div class="panel mini">
+        <h3>单核新增存储和选择逻辑</h3>
+        <div class="table-wrap">
+          <table aria-label="三档通用综合结果"><thead><tr><th>份 / 线程</th><th>纯数据</th><th>总位数</th><th>MUX</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>208 B</td><td>1,762</td><td>2,396</td></tr>
+            <tr class="mark"><td>2</td><td>416 B</td><td>3,526</td><td>4,349</td></tr>
+            <tr><td>4</td><td>832 B</td><td>7,052</td><td>8,255</td></tr>
+          </tbody></table>
+        </div>
+        <p class="small">Yosys 0.52 通用综合。总位数含标签、进度和替换位。MUX 是单比特选择器计数，只反映部分组合逻辑。不含外部集成、ECC 或布线，无法直接推算面积、功耗和最高频率。</p>
+      </div>
+    </div>
+    <p class="note"><strong>两份适合频繁来回切换的任务。</strong> 8 个任务严格轮转时，换到每线程四份才保得住前一圈的数据。若任务睡眠期间对应的 L1D 行已被逐出，扩容也无济于事。即使命中，只有提前返回的数据缩短了整次切换的关键路径，才会有实际收益。</p>
+  </section>
+  <section id="measure">
+    <div class="section-title"><span class="idx">04</span><h2>怎样测出真实收益？</h2></div>
+    <div class="plan">
+      <article><h3>先观察真实内核</h3><p>用 gem5 v25.1.0.1 的 ARM O3 单线程全系统模式启动 Linux v6.12。记录保存和恢复顺序、物理地址、命中原因、逐出和 SP/LR 可用时刻，核实能省的周期。</p></article>
+      <article><h3>在相同工作量下比较</h3><p>对比原核、只记录不返回、每线程 1 / 2 / 4 份。按实际延迟付出查找和冲突代价。测独立进程、同进程线程、futex、网络、模拟 API、时间片以及纯计算对照。</p></article>
+      <article><h3>单独验证 SMT2</h3><p>SE 可做双线程事件回放。该版 O3 全系统模式仅支持单线程。完整结论需可运行该硬件模型的 SMT2 全系统平台，统计总周期、吞吐、切换及请求延迟的 P50 / P99。</p></article>
+    </div>
+    <div class="panel run">
+      <div class="flex between"><h3>重跑独立硬件验证</h3><span class="over">IVERILOG 12.0　/　YOSYS 0.52</span></div>
+      <p style="margin-top:9px">在 <code>design/arm64-fast-switch</code> 分支的仓库根目录执行。Mac 使用 Docker，三种配置都会运行。首次需要获取镜像和工具包。</p>
+      <pre><code>./hardware/arm64-context/verify.sh</code></pre>
+      <p>默认种子为 612。加上三组扩展随机测试，共核对 1,226,064 个测试台周期，包含 53,227 次命中读。输出 <code>PASS</code> 表示命中条件和数据与参考模型一致。<code>cycles</code> 是测试台事件数，不代表 CPU 运行周期。</p>
+      <div class="flex" style="margin-top:14px;font-size:14px"><a href="../hardware/arm64-context/README.md">设计与实验明细 ↗</a><a href="../hardware/arm64-context/test_shadow.py">测试用例 ↗</a><a href="../hardware/arm64-context/shadow_tb.sv">RTL 测试台 ↗</a></div>
+    </div>
+  </section>
+</main>
+<footer><div class="wrap flex between"><b>版本依据</b><div class="flex">
+  <a href="https://github.com/torvalds/linux/blob/v6.12/arch/arm64/kernel/entry.S#L825-L850">Linux v6.12 · cpu_switch_to</a>
+  <a href="https://github.com/torvalds/linux/blob/v6.12/arch/arm64/include/asm/processor.h#L131-L146">cpu_context</a>
+  <a href="https://github.com/torvalds/linux/blob/v6.12/arch/arm64/kernel/process.c#L572-L609">__switch_to</a>
+  <a href="https://github.com/torvalds/linux/blob/v6.12/arch/arm64/include/asm/mmu_context.h#L240-L268">switch_mm</a>
+  <a href="https://github.com/gem5/gem5/blob/v25.1.0.1/src/cpu/o3/cpu.cc#L118-L119">gem5 v25.1.0.1 · FS 限制</a>
+</div></div></footer>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const sequences = {
+  four: ['AC', 'BD'], eight: ['ACEG', 'BDFH'],
+  pairs: ['ACACEGEG', 'BDBDFHFH'], loss: ['AC', 'BD']
+};
+let mode = 'four', slots = 2, round = 1;
+
+// Replay only the aligned, fully saved handovers from test_shadow.py.
+// This view has no predictor for latency, contention, or CPU speedup.
+function replay(order, n, loss) {
+  const cells = Array(n).fill(null), history = new Set(), frames = [];
+  let victim = 0;
+  for (let k=0;k<16;k++) {
+    const prev = order[k % order.length], next = order[(k+1) % order.length];
+    const free = cells.findIndex(x => x === null || x === prev);
+    const write = free < 0 ? victim : free, old = cells[write];
+    victim = (write+1) % n;
+    cells[write] = loss ? null : prev;
+    history.add(prev);
+    frames.push({prev,next,old,write,read:cells.indexOf(next),cold:!history.has(next),cells:cells.slice()});
+  }
+  return frames;
+}
+
+function lane(frame, tid) {
+  const hit = frame.read >= 0;
+  const banks = frame.cells.map((v,i) => {
+    const kind = !v ? 'empty' : i === frame.read ? 'read' : i === frame.write ? 'saved' : '';
+    const label = !v ? (i === frame.write ? '失效' : '空') :
+        kind === 'read' ? '读' : kind === 'saved' ? '写' : '留';
+    return '<div class="bank '+kind+'" aria-label="第 '+(i+1)+' 份 '+(v || '')+label+'">'+
+      (v || '·')+'<span>'+label+'</span></div>';
+  }).join('');
+  return '<div class="lane"><span class="thread">H'+tid+'</span>'+
+    '<div class="from">'+frame.prev+'<span>写入</span></div><span class="path" aria-hidden="true">→</span>'+
+    '<div class="banks" style="--n:'+slots+'">'+banks+'</div><span class="path" aria-hidden="true">→</span>'+
+    '<div class="dest '+(hit ? 'read' : 'miss')+'">'+frame.next+'<span>'+
+    (hit ? '命中 7/7' : '原路径')+'</span></div></div>';
+}
+
+function explanation(f) {
+  const {prev,next,old,read,write,cold} = f;
+  if (mode === 'loss') return '保存 '+prev+' 后立即逐出首行，整份副本失效。'+next+
+      (cold ? ' 还没有保存过。' : ' 的旧副本在上次保存后也已失效。')+'恢复时走常规加载路径。';
+  const writeInfo = old && old !== prev ? '保存 '+prev+' 覆盖了 '+old+' 的副本。' :
+         old === prev ? '刷新第 '+(write+1)+' 份中的 '+prev+'。' : prev+' 写入第 '+(write+1)+' 份。';
+  if (read >= 0) return writeInfo+next+' 仍在第 '+(read+1)+' 份，7 笔恢复读取均可直接取数。';
+  if (cold) return writeInfo+next+' 尚未在这个线程保存过，第一次恢复走原路径。';
+  if (old === next) return writeInfo+'随后正好要恢复 '+next+'，7 笔读取都回原路径。';
+  return writeInfo+next+' 的副本已在前几轮被替换，7 笔读取都回原路径。';
+}
+
+function render() {
+  const seq = sequences[mode];
+  const lanes = seq.map(order => replay(order,slots,mode === 'loss'));
+  const hits = lanes.reduce((n,frames) => n+frames.filter(f => f.read>=0).length,0);
+  const f = lanes[0][round];
+  const allBits = 2 * (slots * (832+45+4) + Math.log2(slots));
+  el('order').textContent = 'H0　'+seq[0].split('').join(' ')+'　·　H1　'+seq[1].split('').join(' ');
+  el('rows').innerHTML = lanes.map((frames,i) => lane(frames[round],i)).join('');
+  el('hits').textContent = hits;
+  el('stat').classList.toggle('warn',hits === 0);
+  el('bytes').textContent = (208*slots)+' B';
+  el('flops').textContent = '含元数据共 '+allBits.toLocaleString('en-US')+' 位';
+  el('current').textContent = '第 '+(round+1)+' / 16 轮';
+  el('eventTitle').textContent = 'H0　'+f.prev+' → '+f.next;
+  el('explain').textContent = explanation(f);
+  el('prev').disabled = el('first').disabled = round === 0;
+  el('next').disabled = round === 15;
+  for (const [group,value] of [['modes',mode],['counts',String(slots)]]) {
+    for (const b of el(group).children) b.setAttribute('aria-pressed',String(b.dataset.id===value));
+  }
+  lanes[0].forEach((frame,k) => {
+    const b = el('track').children[k];
+    b.classList.toggle('no',frame.read<0);
+    b.title = '第 '+(k+1)+' 轮，H0 '+frame.prev+' → '+frame.next+'，'+(frame.read>=0?'完整命中':'原路径');
+    b.setAttribute('aria-label',b.title);
+    if (round === k) b.setAttribute('aria-current','step');
+    else b.removeAttribute('aria-current');
+  });
+}
+
+for(let k=0;k<16;k++){
+  const b = document.createElement('button');
+  b.textContent = String(k+1);
+  b.addEventListener('click',() => { round=k; render(); });
+  el('track').append(b);
+}
+for(const b of el('modes').children) b.addEventListener('click',() => {mode=b.dataset.id;render();});
+for(const b of el('counts').children) b.addEventListener('click',() => {slots=Number(b.dataset.id);render();});
+el('first').addEventListener('click',() => {round=0;render();});
+el('prev').addEventListener('click',() => {round=Math.max(0,round-1);render();});
+el('next').addEventListener('click',() => {round=Math.min(15,round+1);render();});
+render();
+</script>
+</body>
+</html>
