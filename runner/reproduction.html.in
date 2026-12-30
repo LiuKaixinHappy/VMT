@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VMT 沙箱实验 · {{title}}</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f2f6f5;color:#153848;font:16px/1.7 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;margin:0}
+main{max-width:1040px;margin:8vh auto;padding:0 5vw 3em}
+header{color:#096350;letter-spacing:.08em;font-weight:650;font-size:14px}
+h1{font-size:clamp(26px,4vw,38px);line-height:1.3;margin:.4em 0}
+h2{margin:12px 0 0;font-size:22px}
+.suites{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:18px;margin:28px 0}
+section{display:flex;align-items:flex-start;flex-direction:column;background:white;border:1px solid #cfdfdc;border-radius:14px;padding:24px}
+b{font-size:13px;border-radius:4px;background:#edf2f3;padding:3px 9px}.ok b{background:#ddf3ea;color:#065d4e}
+.failed b{background:#fce2d8;color:#96361d}
+p{margin:.55em 0;color:#395865}.detail{font-size:14px;overflow-wrap:anywhere;margin:0 0 20px}
+a{color:#076754;text-underline-offset:.25em}
+section a{background:#076754;color:#fff;text-decoration:none;border-radius:7px;margin-top:auto;font-weight:600;padding:8px 15px}
+section a:hover,section a:focus{background:#114851}footer{font-size:14px}
+</style>
+<main>
+<header>gem5　/　ARM O3　/　2 GHz　/　双执行槽</header>
+<h1>{{title}}</h1>
+<p>在相同输入速率下查看各策略的 P99，再比较满足同一延迟目标的最高测试档位。</p>
+<div class="suites">{{cards}}</div>
+<footer>
+<p>整核周期和逐进程完成时间由 gem5 测得。P99 与达标 QPS 由固定批次排队模型估算，不能直接推断生产环境表现。</p>
+<p>复核包括进程输出、提交指令、切换计数、队列回放和参考结果。<a href="verification.json">查看复核记录</a></p>
+</footer>
+</main></html>

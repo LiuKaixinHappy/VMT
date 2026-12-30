@@ -1,0 +1,14 @@
+{
+  "workloads": {
+    "alternating-L": ["bin/L0", "bin/C1", "bin/L2", "bin/C3", "bin/L4", "bin/C5", "bin/L6", "bin/C7"],
+    "alternating-C": ["bin/C1", "bin/L0", "bin/C3", "bin/L2", "bin/C5", "bin/L4", "bin/C7", "bin/L6"],
+    "long-first": ["bin/L0", "bin/L2", "bin/C1", "bin/C3", "bin/L4", "bin/L6", "bin/C5", "bin/C7"],
+    "short-first": ["bin/C1", "bin/C3", "bin/L0", "bin/L2", "bin/C5", "bin/C7", "bin/L4", "bin/L6"]
+  },
+  "descriptions": {
+    "alternating-L": "每四个任务按长、短、长、短排队。长任务在 512 KiB 数组上做依赖读，短任务做整数计算。",
+    "alternating-C": "每四个任务按短、长、短、长排队，和其余三组使用相同的程序集合。",
+    "long-first": "每四个任务按长、长、短、短排队，先让两个长任务同时占用执行槽。",
+    "short-first": "每四个任务按短、短、长、长排队，先让两个短任务同时占用执行槽。"
+  }
+}

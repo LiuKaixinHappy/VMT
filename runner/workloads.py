@@ -85,16 +85,26 @@ def discover(root):
     return files, {}
 
 
-def load_suite(root: Path, maximum: int):
+def load_suite(root: Path, maximum: int, *, order=False):
     """Return the process queues and optional report descriptions separately."""
     root = root.resolve()
-    manifest = root / "batches.json"
+    filename = "order.batches.json" if order else "batches.json"
+    manifest = root / filename
     descriptions = {}
+    require(not order or manifest.is_file(), f"missing {manifest}")
     if manifest.exists():
-        cfg = read_json(within(root, "batches.json"))
+        cfg = read_json(within(root, filename))
         require(isinstance(cfg, dict) and set(cfg) <= {"workloads", "checks", "descriptions"},
                 "invalid batches.json schema")
         workloads, checks = cfg.get("workloads"), cfg.get("checks", {})
+        if order:
+            standard = read_json(within(root, "batches.json"))
+            checks = standard["checks"]
+            reference = standard["workloads"]["bigmix"]
+            require(isinstance(workloads, dict) and len(workloads) == 4 and all(
+                isinstance(queue, list) and len(queue) == 8 and all(isinstance(p, str) for p in queue)
+                and all(sorted(queue[:n]) == sorted(reference[:n]) for n in (4, 8))
+                for queue in workloads.values()), "order suite must preserve the bigmix tasks at N=4 and 8")
         require(isinstance(workloads, dict) and workloads and isinstance(checks, dict),
                 "batches.json needs a nonempty 'workloads' mapping")
         descriptions = cfg.get("descriptions", {})

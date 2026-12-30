@@ -278,7 +278,7 @@ def examples(valid, indexes):
     return "".join(cards)
 
 
-def render(dest, pairs, errors, results, descriptions, roi_start=0, ksim=False):
+def render(dest, pairs, errors, results, descriptions, roi_start=0, ksim=False, sandbox=None):
     indexes = {row["workload"]:i for i, row in enumerate(results)}
     sizes = sorted({p["n"] for p in pairs})
     lines = []
@@ -291,7 +291,7 @@ def render(dest, pairs, errors, results, descriptions, roi_start=0, ksim=False):
               f'{sum(p["saved_cycles"]<0 for p in valid)} 组回退')
     problems = ""
     if errors:
-        problems = '<section class="problem"><h2>未通过校验的运行</h2>' + "".join(
+        problems = '<section id="problems" class="problem"><h2>未通过校验的运行</h2>' + "".join(
             f'<p>{escape(e["workload"])}  {escape(e["run"])}</p><pre>{escape(e["message"])}</pre>'
             for e in errors) + '</section>'
     fields = report_fields(roi_start, ksim)
@@ -331,8 +331,16 @@ def render(dest, pairs, errors, results, descriptions, roi_start=0, ksim=False):
     else:
         scope = ""
         timing = "从启动到最后一个进程退出，两个槽同时经历的周期只计一次。"
+    analysis = ""
+    if sandbox:
+        if __package__:
+            from .sandbox_html import dashboard
+        else:
+            from sandbox_html import dashboard
+        analysis = dashboard(results, sizes, sandbox, errors)
     parts = {
-        "scope":scope, "timing":timing, "process_link":"进程与终点" if ksim else "进程与标记" if roi_start else "进程退出",
+        "title":"沙箱调度对比与尾延迟" if sandbox else "跨进程 VMT 的周期与收益",
+        "analysis":analysis, "scope":scope, "timing":timing, "process_link":"进程与终点" if ksim else "进程与标记" if roi_start else "进程退出",
         "counts":counts, "headings":headings(fields), "rows":"".join(lines), "errors":problems,
         "glossary":glossary(fields), "examples":examples(valid, indexes),
         "workloads":workload_guide(results, descriptions, sizes, ksim),

@@ -15,7 +15,8 @@ def args():
     p.add_argument("--max-ticks",type=int,default=50000000000)
     p.add_argument("--roi-start",type=lambda word:int(word,0),default=0,
                    choices=(0,0xff410110,0xff400110))
-    p.add_argument("--mode",choices=["smt","fifo","vmt"],default="smt")
+    p.add_argument("--mode",choices=["smt","solo","fifo","vmt","rr","ideal"],default="smt")
+    p.add_argument("--quantum",type=int,default=0)
     p.add_argument("--rms",choices=["fixed","lanes","cache"],default="fixed")
     p.add_argument("--lanes",type=int,default=2)
     p.add_argument("--miss",type=int,default=17)
@@ -68,11 +69,21 @@ if ksim:
     if not hasattr(s.cpu,"vmtKsim") or not hasattr(Process,"ksimStartAtEntry"):
         raise RuntimeError("Old gem5 without ksim launcher support. Unset VMT_GEM5/VMT_NATIVE_IMAGE or rebuild with ./build.sh vmt")
     s.cpu.vmtKsim=True
-if a.mode!="smt":
+if a.mode=="solo" and n!=1:
+    raise ValueError("solo requires one process")
+if (a.mode=="rr") != (a.quantum>0) or a.quantum<0:
+    raise ValueError("use a positive --quantum only with --mode rr")
+if a.mode in ("rr","ideal","solo") and not hasattr(s.cpu,"vmtQuantum"):
+    raise RuntimeError("Sandbox requires the bundled gem5. Unset VMT_GEM5/VMT_NATIVE_IMAGE or rebuild.")
+if a.mode not in ("smt","solo"):
     s.cpu.vmtSlots=2
-    s.cpu.vmtMissCycles=0 if a.mode=="fifo" else a.miss
+    s.cpu.vmtMissCycles=0 if a.mode in ("fifo","rr") else a.miss
+    if a.mode=="rr":
+        s.cpu.vmtQuantum=a.quantum
+    if a.mode=="ideal":
+        s.cpu.vmtNoTransfer=True
     s.cpu.vmtSwitchCycles=a.switch
-    s.cpu.vmtAsidCycles=a.asid
+    s.cpu.vmtAsidCycles=0 if a.mode=="ideal" else a.asid
     if a.rms!="fixed":
         s.cpu.vmtRmsLanes=a.lanes
         s.cpu.vmtRmsTiming=a.rms=="cache"

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ARM O3 跨进程 VMT 的周期与收益</title>
+<title>ARM O3 · {{title}}</title>
 <style>
 *{box-sizing:border-box}
 :root{--ink:#153848;--sub:#49616e;--line:#d9e5e4;--leaf:#076754;--warm:#993619}
@@ -100,7 +100,8 @@ footer{color:var(--sub);font-size:13px}footer p+p{margin-top:5px}
 <body>
 <main id="top">
 <header>gem5　/　ARM O3　/　单核 2 GHz　/　双执行槽</header>
-<h1>跨进程 VMT 的周期与收益</h1>
+<h1>{{title}}</h1>
+{{analysis}}
 <p class="quick"><strong>{{counts}}。</strong>每行对比同一批 N 个进程的 FIFO 与 VMT 总周期。SMT2 只跑前两个进程，单列作参考。</p>
 {{scope}}
 <nav aria-label="报告导读">
@@ -116,7 +117,7 @@ footer{color:var(--sub);font-size:13px}footer p+p{margin-top:5px}
 </nav>
 <p class="hint">悬停或用 Tab 聚焦查看解释。点表头看定义，点负载名看任务顺序，点总周期看原始统计。窄屏可横向滑动，轻触收益数值可看算式。</p>
 <div class="scroll" tabindex="0" role="region" aria-label="可滚动的周期对照表">
-<table aria-label="各负载按进程数对比 FIFO 和 VMT">
+<table id="cycles-table" aria-label="各负载按进程数对比 FIFO 和 VMT">
 <thead><tr>{{headings}}</tr></thead>
 <tbody>{{rows}}</tbody>
 </table>
@@ -144,13 +145,13 @@ footer{color:var(--sub);font-size:13px}footer p+p{margin-top:5px}
 </section>
 <footer>
 <p>gem5 SE · AArch64 · L1I 和 L1D 各 32 KiB · L2 256 KiB · 内存延迟 50 ns · VMT 触发阈值 32 周期 · ASID 交接 2 周期 · 寄存器搬运经过共享 L1D。</p>
-<p>由 <code>run.sh</code> 调用 <code>runner/report.py</code> 自动生成。每一行是一组 FIFO 和 VMT 仿真的配对结果。完整记录见 <a href="results.json">results.json</a>。</p>
+<p>由 <code>run.sh</code> 调用 <code>runner/report.py</code> 自动生成。周期表每一行是一组 FIFO 和 VMT 仿真的配对结果。完整记录见 <a href="results.json">results.json</a>。</p>
 </footer>
 </main>
 <div id="tip" role="tooltip" hidden><b></b><span></span></div>
 <script>
 (() => {
-  const table = document.querySelector('table');
+  const table = document.querySelector('#cycles-table');
   const tip = document.querySelector('#tip');
   const columns = Array.from(table.tHead.rows[0].cells, th => th.querySelector('a').firstChild.textContent);
   let current = null;

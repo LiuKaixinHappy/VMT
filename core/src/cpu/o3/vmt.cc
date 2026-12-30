@@ -26,7 +26,7 @@ namespace o3
 VMT::Stats::Stats(CPU *cpu, unsigned count)
     : statistics::Group(cpu, "vmt"),
       ADD_STAT(switches, statistics::units::Count::get(),
-               "Swaps requested at a long-latency load at the ROB head"),
+               "Mid-task swaps requested at the ROB head"),
       ADD_STAT(wakeups, statistics::units::Count::get(),
                "Matching responses to suspended head loads"),
       ADD_STAT(switchIns, statistics::units::Count::get(),
@@ -73,7 +73,8 @@ VMT::Stats::Stats(CPU *cpu, unsigned count)
 
 VMT::VMT(CPU *c, const BaseO3CPUParams &p)
     : cpu(c), slots(p.vmtSlots), logical(p.numThreads),
-      missCycles(p.vmtMissCycles), switchCycles(p.vmtSwitchCycles),
+      missCycles(p.vmtMissCycles), quantum(p.vmtQuantum),
+      noTransfer(p.vmtNoTransfer), switchCycles(p.vmtSwitchCycles),
       asidCycles(p.vmtAsidCycles),
       drainGuard(std::max({uint64_t(p.commitToIEWDelay),
                            uint64_t(p.commitToRenameDelay),
@@ -83,6 +84,11 @@ VMT::VMT(CPU *c, const BaseO3CPUParams &p)
       sqBudget(p.SQEntries),
       roiStart(p.vmtRoiStart), ksim(p.vmtKsim), stats(c, p.numThreads)
 {
+    fatal_if(quantum && (missCycles || !enabled()),
+             "Time slices require the slot scheduler without load triggers");
+    fatal_if(noTransfer && (!enabled() || !missCycles || switchCycles ||
+             asidCycles || !p.vmtRmsTiming),
+             "Transfer ablation needs VMT, zero fixed delay and RMS frames");
     if (roiEnabled())
         setupRoi();
     if (ksim)
@@ -156,6 +162,9 @@ VMT::activate(unsigned idx, ThreadID tid)
     ctx.slot = idx;
     slot[idx] = Slot{};
     slot[idx].owner = tid;
+    // The initial owners are assigned in the constructor at cycle zero.
+    // Subsequent grants, including the ROI release, occur inside tick().
+    slot[idx].grantedAt = cpu->curCycle();
 }
 
 void
@@ -239,9 +248,8 @@ VMT::response(const DynInstPtr &inst, const void *request)
 bool
 VMT::startSwap(const DynInstPtr &inst)
 {
-    if ((roiEnabled() && !roiLive) ||
-        !missCycles || !inst->isLoad() || inst->readyToCommit() ||
-        inst->isExecuted() || inst->isSquashed() || inst->getFault() != NoFault)
+    if ((roiEnabled() && !roiLive) || (!quantum && !missCycles) ||
+        inst->isSquashed() || inst->getFault() != NoFault)
         return false;
     const ThreadID tid = inst->threadNumber;
     auto &ctx = context[tid];
@@ -249,13 +257,29 @@ VMT::startSwap(const DynInstPtr &inst)
     // before this process can reclaim a slot.
     if (ctx.state != Running || ctx.needProgress)
         return false;
-    const auto it = pending.find(inst->seqNum);
-    if (it == pending.end() || now - it->second.sentAt < missCycles)
-        return false;
-    panic_if(it->second.tid != tid, "VMT request owner mismatch");
+    uint64_t age = 0;
+    if (quantum) {
+        // Time slicing is independent of memory responses. Defer expiry
+        // across macro-ops and instructions with non-replayable effects.
+        // squashAll restarts at the first *uncommitted* instruction.
+        if (now - slot[ctx.slot].grantedAt + 1 < quantum ||
+            inst->isMicroop() || inst->isNonSpeculative() ||
+            inst->isAtomic() || inst->isStoreConditional() ||
+            inst->isHtmCmd() || inst->strictlyOrdered() ||
+            inst->isQuiesce() || inst->isSquashAfter())
+            return false;
+    } else {
+        if (!inst->isLoad() || inst->readyToCommit() || inst->isExecuted())
+            return false;
+        const auto it = pending.find(inst->seqNum);
+        if (it == pending.end() || now - it->second.sentAt < missCycles)
+            return false;
+        panic_if(it->second.tid != tid, "VMT request owner mismatch");
+        age = now - it->second.sentAt;
+    }
     const ThreadID replacement = takeReady();
     if (replacement == InvalidThreadID) {
-        if (ctx.skipped != inst->seqNum) {
+        if (!quantum && ctx.skipped != inst->seqNum) {
             ctx.skipped = inst->seqNum;
             ++stats.noReady;
         }
@@ -269,12 +293,13 @@ VMT::startSwap(const DynInstPtr &inst)
     s.started = now;
     s.delayLeft = uint64_t(switchCycles) + asidCycles;
     ctx.state = Draining;
-    ctx.wakeOn = inst->seqNum;
+    // An expired RR context is ready again as soon as it drains.
+    ctx.wakeOn = quantum ? 0 : inst->seqNum;
     ctx.suspendedAt = now;
     ctx.needProgress = true;
     ++stats.switches;
     ++stats.swapsByThread[tid];
-    stats.requestAge += now - it->second.sentAt;
+    stats.requestAge += age;
     stats.squashedROB += cpu->rob.countInsts(tid);
     gem5::vmtEvictAsid(cpu->tcBase(tid));
     return true;
@@ -325,7 +350,9 @@ VMT::service(unsigned idx)
         ++stats.switchSlotCycles;
         return;
     }
-    if (rms->hold(idx, old, s.next))
+    // Preserve the physical allocation of every frame in the ablation.
+    // Drain, squash, replay and cache effects of the program still apply.
+    if (!noTransfer && rms->hold(idx, old, s.next))
         return;
     auto &out = context[old];
     out.slot = -1;
@@ -340,10 +367,14 @@ VMT::audit()
 {
     unsigned running = 0, resident = 0, rob = 0, iq = 0, lq = 0, sq = 0;
     for (unsigned id = 0; id < logical; ++id) {
-        const auto &ctx = context[id];
+        auto &ctx = context[id];
         if (ctx.wakeOn)
             ++stats.blockedCycles;
         if (ctx.state == Running) {
+            if (ctx.firstGrant && (!roiEnabled() || roiLive)) {
+                inform("VMT_GRANT tid=%u tick=%llu", id, curTick());
+                ctx.firstGrant = false;
+            }
             ++running;
             ++stats.activeByThread[id];
             ++stats.runningSlotCycles;

@@ -16,3 +16,7 @@ __pycache__/
 *.tar
 *.tar.gz
 *.zip
+
+# Local sandbox workloads
+/inputs/*
+!/inputs/README.txt

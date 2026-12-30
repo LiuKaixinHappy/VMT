@@ -129,12 +129,16 @@ def roi_window(log, n, start, final_tick, ticks, period, windows=None, launches=
                 barrier_tick=barrier, final_tick=final_tick), data
 
 
-def audit(out: Path, batch: list, mode: str, roi_start=0):
+def audit(out: Path, batch: list, mode: str, roi_start=0, *, sandbox=False, quantum=0):
     cfg = json.loads((out / "config.json").read_text())["system"]
     c = cfg["cpu"]
     n = len(batch)
-    scheduled = mode in ("fifo", "vmt")
-    require((n in (4, 8) and scheduled) or (n == 2 and mode == "smt"), "unexpected batch size or mode")
+    scheduled = mode in ("fifo", "vmt", "rr", "ideal")
+    require((n in (4, 8) and scheduled) or (n == 2 and mode == "smt")
+            or (n == 1 and mode == "solo"), "unexpected batch size or mode")
+    require(sandbox or mode in ("smt", "fifo", "vmt"), "unexpected sandbox mode")
+    require((quantum > 0) == (mode == "rr") and c.get("vmtQuantum", 0) == quantum
+            and c.get("vmtNoTransfer", False) == (mode == "ideal"), "wrong RR/transfer configuration")
     require(c["type"] == "BaseO3CPU" and c["numThreads"] == n and len(c["isa"]) == n
             and len(c["workload"]) == n and all(x["type"] == "ArmISA" for x in c["isa"]),
             "not the requested ArmO3CPU")
@@ -150,7 +154,7 @@ def audit(out: Path, batch: list, mode: str, roi_start=0):
                     and proc["ksimRegs"] == ks["regs"]
                     and proc.get("ksimStartAtEntry", False) == ks.get("start_at_entry", False),
                     f"wrong ksim window or state T{i}")
-    extra = n - 2
+    extra = max(n - 2, 0)
     registers = {"Int":320 + 42*extra, "Float":320, "Vec":320 + 44*extra,
                  "VecPred":128 + 18*extra, "Mat":8 + extra, "CC":1600 + 6*extra}
     require(all(c[f"numPhys{k}Regs"] == v for k, v in registers.items()),
@@ -177,8 +181,8 @@ def audit(out: Path, batch: list, mode: str, roi_start=0):
             and c["mmu"]["seWalkCycles"] == 40,
             "translation timing")
     if scheduled:
-        require(c["vmtMissCycles"] == (32 if mode == "vmt" else 0)
-                and c["vmtAsidCycles"] == 2 and c["vmtSwitchCycles"] == 0
+        require(c["vmtMissCycles"] == (32 if mode in ("vmt", "ideal") else 0)
+                and c["vmtAsidCycles"] == (0 if mode == "ideal" else 2) and c["vmtSwitchCycles"] == 0
                 and c["vmtRmsTiming"] and c["vmtRmsLanes"] == 2, "swap cost/trigger")
     stats = {}
     for line in (out / "stats.txt").read_text().splitlines():
@@ -226,6 +230,11 @@ def audit(out: Path, batch: list, mode: str, roi_start=0):
         require(all(int(code) == 0 for _, _, code in exits), f"nonzero process status: {exits}")
         times = {int(i): int(t) for t, i, _ in exits}
         require(max(times.values()) == ticks, "batch end does not match last exit")
+    grants = {}
+    if scheduled and sandbox:
+        events = re.findall(r"\bVMT_GRANT tid=(\d+) tick=(\d+)\s*$", log, re.M)
+        grants = {int(i):int(tick) for i, tick in events}
+        require(len(events) == n and set(grants) == set(range(n)), "missing or duplicate first grant")
     tasks = []
     for i, proc in enumerate(batch):
         observed = c["workload"][i]
@@ -242,7 +251,7 @@ def audit(out: Path, batch: list, mode: str, roi_start=0):
                 f"wrong instruction count T{i}: observed {insts}, expected {proc.get('expected_insts')}")
         swaps = v(f"swapsByThread::{i}") if scheduled else 0
         if scheduled:
-            require(swaps == v(f"wakeByThread::{i}"), f"unmatched wakeup T{i}")
+            require(v(f"wakeByThread::{i}") == (0 if quantum else swaps), f"unmatched wakeup T{i}")
         tasks.append(dict(index=i, pid=101+i, program=proc["label"], elf_sha256=proc["sha256"],
                           stdout_sha256=digest(output), stderr_sha256=digest(out / f"p{i}.stderr"),
                           insts=insts, exit_tick=None if roi_start else times[i], swaps=swaps,
@@ -250,6 +259,13 @@ def audit(out: Path, batch: list, mode: str, roi_start=0):
         if roi_start:
             require(marks[i]["insts"] == insts, f"ROI commit counter mismatch T{i}")
             tasks[-1].update(marks[i])
+        if grants:
+            # The ROI barrier precedes the first measured CPU tick by one cycle.
+            first = window.get("barrier_tick", 0) + (period if roi_start else 0)
+            finish = marks[i]["roi_end_tick"] if roi_start else times[i]
+            require(first <= grants[i] <= finish and grants[i] % period == 0
+                    and (grants[i] == first) == (i < 2), f"invalid first slot grant T{i}")
+            tasks[-1]["first_grant_tick"] = grants[i]
 
     switches = 0
     refills = None
@@ -257,22 +273,29 @@ def audit(out: Path, batch: list, mode: str, roi_start=0):
     if scheduled:
         switches, refills = v("switches"), v("exitRefills")
         require(mode != "fifo" or switches == 0, "FIFO performed an active swap")
-        require(refills == n - 2 and switches == v("wakeups") == v("switchIns")
-                == sum(p["swaps"] for p in tasks), "switch or refill accounting")
+        require(refills == n - 2 and switches == v("switchIns") == sum(p["swaps"] for p in tasks)
+                and v("wakeups") == (0 if quantum else switches), "switch or refill accounting")
         require(0 < v("maxRunning") <= 2 and 0 < v("maxResident") <= 2, "two-slot limit")
         for key, bound in [("maxROB",192),("maxIQ",64),("maxLQ",32),("maxSQ",32)]:
             require(v(key) <= bound, f"exceeded {key}")
         require(v("runningSlotCycles") == sum(p["running_slot_cycles"] for p in tasks),
                 "per-process activity mismatch")
         slot_cycles = sum(v(k+"SlotCycles") for k in ("running","switch","drain","empty")) + rms("slotCycles")
-        require(slot_cycles == 2 * cycles and v("switchSlotCycles") == 2 * switches, "slot cycle accounting")
+        require(slot_cycles == 2 * cycles and v("switchSlotCycles") == c["vmtAsidCycles"] * switches,
+                "slot cycle accounting")
+        if sandbox:
+            window.update(quantum=quantum, running_slots=v("runningSlotCycles"),
+                          switch_slots=v("switchSlotCycles"), rms_slots=rms("slotCycles"),
+                          drain_slots=v("drainSlotCycles"), empty_slots=v("emptySlotCycles"))
         require(rms("untrackedDests") == 0,
                 "unsupported register class in workload. Use integer-only ARM code without SIMD/FP.")
         require(rms("packets") == rms("responses") and rms("checked") == rms("restores")
                 and rms("packets") == rms("saves") + rms("restores")
                 and rms("slotCycles") >= rms("nominalCycles")
-                and rms("handoffChecks") == switches and rms("handoffWords") == 48 * switches,
-                "RMS response/handoff accounting")
+                and rms("handoffChecks") == (0 if mode == "ideal" else switches)
+                and rms("handoffWords") == 48 * rms("handoffChecks"), "RMS response/handoff accounting")
+        if mode == "ideal":
+            require(rms("slotCycles") == rms("packets") == 0, "transfer ablation charged RMS")
         matches = set(re.findall(r"VMT_REG_FREE (.+)",log))
         require(len(matches) == 1, "register budget diagnostic")
         free_regs = matches.pop()
@@ -292,20 +315,29 @@ def audit(out: Path, batch: list, mode: str, roi_start=0):
                 l2_misses=stat("system.l2.overallMisses::total"), processes=tasks, **window)
 
 
-def matched(a, b):
-    require(a["mode"] == "fifo" and b["mode"] == "vmt" and a["n"] == b["n"]
+def matched(a, b, candidate="vmt"):
+    require(a["mode"] == "fifo" and b["mode"] == candidate and a["n"] == b["n"]
             and len(a["processes"]) == len(b["processes"]) == a["n"]
-            and a["free_regs"] == b["free_regs"], "incompatible FIFO/VMT runs")
+            and a["free_regs"] == b["free_regs"], "incompatible runs")
     require(a.get("roi_start") == b.get("roi_start") and a.get("roi_end") == b.get("roi_end")
-            and a.get("barrier_tick") == b.get("barrier_tick"), "different FIFO/VMT ROI setup")
-    fields = ("pid","program","elf_sha256","stdout_sha256","stderr_sha256","insts")
-    if "roi_start" in a:
-        fields += ("roi_start_pc","roi_end_pc","roi_start_tick","pre_insts")
-    if any("stop_kind" in p for run in (a, b) for p in run["processes"]):
+            and a.get("barrier_tick") == b.get("barrier_tick"), "different ROI setup")
+    for left, right in zip(a["processes"], b["processes"]):
+        same_work(left, right)
+
+
+def same_work(left, right, *, solo=False):
+    # A solo launch has PID 101 and its own warm-up timeline.
+    fields = ("program","elf_sha256","stdout_sha256","stderr_sha256","insts")
+    if not solo:
+        fields += ("pid",)
+    if "roi_start_pc" in left or "roi_start_pc" in right:
+        fields += ("roi_start_pc","roi_end_pc","pre_insts")
+        if not solo:
+            fields += ("roi_start_tick",)
+    if "stop_kind" in left or "stop_kind" in right:
         fields += ("resume_pc","stop_kind","stop_hits","path")
-    if any("start_kind" in p for run in (a, b) for p in run["processes"]):
+    if "start_kind" in left or "start_kind" in right:
         fields += ("elf_entry_pc","entry_word","start_kind")
-    for left, right in zip(a["processes"],b["processes"]):
-        for k in fields:
-            require(k in left and k in right and left[k] == right[k],
-                    f"T{left['index']} differs in {k} across FIFO/VMT. Check for nondeterminism.")
+    for k in fields:
+        require(k in left and k in right and left[k] == right[k],
+                f"T{left['index']} differs in {k} across runs. Check for nondeterminism.")

@@ -16,7 +16,7 @@ cp -R "$root/core" "$context/core"
 mkdir -p "$context/scripts"
 cp "$root/scripts/prepare-source.sh" "$context/scripts/"
 cp "$root/Dockerfile.build" "$context/Dockerfile"
-docker build --label "vmt.roi-capable=$kind" --label "vmt.ksim-capable=$kind" --label "vmt.ksim-launcher=$kind" \
+docker build --label "vmt.sandbox=$kind" --label "vmt.roi-capable=$kind" --label "vmt.ksim-capable=$kind" --label "vmt.ksim-launcher=$kind" \
     --build-arg "JOBS=${JOBS:-2}" --build-arg "KIND=$kind" \
     --build-arg "PY_IMAGE=${VMT_BUILD_BASE:-python@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de}" \
     -t "arm-o3-$kind:25.1.0.1" "$context"

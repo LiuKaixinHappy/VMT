@@ -71,8 +71,8 @@ void
 VMT::setupRoi()
 {
     fatal_if(FullSystem || (roiStart != Dump && roiStart != Reset) ||
-             (enabled() ? slots != 2 : logical != 2) || logical > MaxThreads,
-             "ROI markers require two-slot AArch64 SE or a two-thread reference");
+             (enabled() ? slots != 2 : logical > 2) || logical > MaxThreads,
+             "ROI markers require two-slot AArch64 SE or a solo/SMT2 reference");
     if (!enabled()) {
         for (unsigned i = 0; i < logical; ++i)
             context[i].state = Running;

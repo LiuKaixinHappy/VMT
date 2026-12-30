@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
     cat <<'USAGE'
 Usage: ./run.sh WORKLOAD_DIR [4|8|4,8|4 8] [--roi]
+       ./run.sh DIR --sandbox        # solo, RR, transfer ablation and modeled P99/SLO
        ./run.sh workloads            # bundled suite, both batch sizes
        ./run.sh /path/to/my-elfs 4   # SMT2 reference + FIFO4 + VMT4
        ./run.sh workloads 4 8        # both matched comparisons
@@ -27,6 +28,8 @@ if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then usage; exit 0; fi
 roi="${VMT_ROI:-0}"
 positional=()
 ksim=0
+sandbox=0
+suite=""
 slice_args=()
 while [[ $# -gt 0 ]]; do
     arg="$1"
@@ -35,6 +38,8 @@ while [[ $# -gt 0 ]]; do
         --roi|--roi=dump-reset) roi=1 ;;
         --roi=reset-dump) roi=reset-dump ;;
         --roi=*) fail "Expected --roi or --roi=reset-dump" ;;
+        --sandbox) sandbox=1 ;;
+        --reproduce|--order) suite="$arg" ;;
         --ksim) ksim=1 ;;
         --start-at-entry) slice_args+=("$arg") ;;
         --insts|--end-pc|--end-hits)
@@ -82,6 +87,17 @@ make_output() {
     printf 'Results: %s\n' "$out"
 }
 options=(--sizes "$sizes" --workers "$workers" --max-ticks "$ticks" --timeout "$timeout_s")
+if [[ "$sandbox" == 1 ]]; then options+=(--sandbox); fi
+extra_mounts=()
+if [[ -n "$suite" ]]; then
+    [[ "$sandbox" == 1 && "$inputs" == "$root/workloads" && "$sizes" == 4,8 && "$start" == 0 ]] ||
+        fail "Use bash sandbox.command $suite with the built-in exit workloads."
+    options+=("$suite")
+    if [[ "$suite" == --reproduce ]]; then
+        extra_mounts=(-v "$root/reference:/project/reference:ro"
+                      -v "$root/scripts/check_run.py:/project/scripts/check_run.py:ro")
+    fi
+fi
 if [[ "$start" != 0 ]]; then
     options+=(--roi-start "$start")
 fi
@@ -89,17 +105,35 @@ if [[ "$ksim" == 1 ]]; then
     options+=(--ksim)
     if [[ ${#slice_args[@]} -gt 0 ]]; then options+=("${slice_args[@]}"); fi
 fi
+finish() {
+    local status=$? page="$out/report.html"
+    if [[ -f "$page" ]]; then
+        printf '\nReport: %s\n' "$page"
+        if [[ "${VMT_OPEN:-0}" == 1 ]]; then
+            if [[ "$(uname -s)" == Darwin ]]; then
+                open "$page" || true
+            elif [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null; then
+                xdg-open "$page" >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+    return "$status"
+}
 if [[ -n "${VMT_GEM5:-}" ]]; then
     [[ -f "$VMT_GEM5" && -x "$VMT_GEM5" ]] || fail 'VMT_GEM5 must point to a patched executable'
     command -v python3 >/dev/null || fail 'native mode needs Python 3.9+'
     make_output
-    exec python3 -B "$root/runner/run.py" --inputs "$inputs" --output "$out" \
+    trap finish EXIT
+    python3 -B "$root/runner/run.py" --inputs "$inputs" --output "$out" \
         --gem5 "$VMT_GEM5" "${options[@]}"
+    exit 0
 fi
 source "$root/scripts/docker-runtime.sh"
 # Only runtime, configuration, input and this run's output are visible to the job.
 make_output
-exec docker run ${target[@]+"${target[@]}"} "${startup[@]}" -v "$root/runner:/project/runner:ro" \
+trap finish EXIT
+docker run ${target[@]+"${target[@]}"} "${startup[@]}" -v "$root/runner:/project/runner:ro" \
+    ${extra_mounts[@]+"${extra_mounts[@]}"} \
     -v "$root/experiment.py:/project/experiment.py:ro" -v "$root/runtime:/project/runtime:ro" \
     -v "$inputs:/project/workloads:ro" -v "$out:/out:rw" -w /project \
     "$image" python3 -B runner/run.py --inputs /project/workloads --output /out \

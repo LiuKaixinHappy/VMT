@@ -66,6 +66,8 @@ class VMT
     const unsigned slots;
     const unsigned logical;
     const unsigned missCycles;
+    const unsigned quantum;
+    const bool noTransfer;
     const unsigned switchCycles;
     const unsigned asidCycles;
     const unsigned drainGuard;
@@ -103,11 +105,13 @@ class VMT
         InstSeqNum wakeOn = 0;
         InstSeqNum skipped = 0;
         bool needProgress = false;
+        bool firstGrant = true;
         uint64_t suspendedAt = 0;
     };
     struct Slot {
         ThreadID owner = InvalidThreadID;
         ThreadID next = InvalidThreadID;
+        uint64_t grantedAt = 0;
         uint64_t started = 0;
         uint64_t delayLeft = 0;
     };

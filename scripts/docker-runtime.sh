@@ -5,42 +5,55 @@ host="$(docker info --format '{{.Architecture}}' 2>/dev/null)" || fail "Start yo
 for d in "$root" "$inputs" "$outbase"; do
     [[ "$d" != *:* ]] || fail "Docker bind paths cannot contain a colon: $d"
 done
-# Native Docker builds are useful on Linux hosts without ARM64 binfmt support.
-exact="sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de"
-release="python@$exact"
-native="${VMT_NATIVE_IMAGE:-}"
-if [[ -z "$native" && -z "${VMT_IMAGE:-}" && "$host" != arm64 && "$host" != aarch64 ]]; then
-    # The original native image used the same tag before ROI support.
-    # Only auto-select a compatible image for marked slices.
-    capability=vmt.roi-capable
-    if [[ "${ksim:-0}" == 1 ]]; then capability=vmt.ksim-launcher; fi
-    if docker image inspect arm-o3-vmt:25.1.0.1 >/dev/null 2>&1 &&
-            [[ "${start:-0}" == 0 || "$(docker image inspect --format "{{index .Config.Labels \"$capability\"}}" arm-o3-vmt:25.1.0.1 2>/dev/null || true)" == vmt ]]; then
-        native=arm-o3-vmt:25.1.0.1
-    elif ! docker run --rm --network=none --platform linux/arm64 "$release" \
-        python3 -c 'import platform; assert platform.machine() in ("arm64","aarch64")' >/dev/null 2>&1; then
-        echo "No ARM64 runtime available. Building a host-native gem5 image for simulated ARM O3. This one-time build can take hours." >&2
-        "$root/build.sh" vmt
-        native=arm-o3-vmt:25.1.0.1
-    fi
-fi
-if [[ -n "$native" ]]; then
-    image="$native"
+# Both executables simulate AArch64. Choose the host process ABI from the
+# Docker server, which may be different from the client running this script.
+if [[ -n "${VMT_NATIVE_IMAGE:-}" ]]; then
+    image="$VMT_NATIVE_IMAGE"
     target=()
     engine=(--gem5 /usr/local/bin/gem5.opt)
 else
-    # A locally cached, matching image is usable without a registry.
-    image="${VMT_IMAGE:-}"
-    if [[ -z "$image" && "$(docker image inspect --format '{{.Architecture}}' "$exact" 2>/dev/null || true)" == arm64 ]]; then
+    platform="${VMT_RUNTIME_ARCH:-$host}"
+    # Before dual-architecture support VMT_IMAGE was always an ARM64 image.
+    if [[ -n "${VMT_IMAGE:-}" && -z "${VMT_RUNTIME_ARCH:-}" ]]; then
+        platform="$(docker image inspect --format '{{.Architecture}}' "$VMT_IMAGE" 2>/dev/null || echo arm64)"
+    fi
+    case "$platform" in
+        aarch64|arm64)
+            arch=arm64
+            # Official Python 3.12 slim, Debian trixie.
+            exact="sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de"
+            ;;
+        x86_64|amd64)
+            arch=amd64
+            # Official Python 3.13 slim-trixie, Linux AMD64 manifest.
+            exact="sha256:493c6c74ffc9a9c235ac232846b1fef2820e08dcdf3ac3218b31a9ca074ff66d"
+            ;;
+        *) fail "Unsupported Docker platform: $platform. Use VMT_NATIVE_IMAGE for a custom build." ;;
+    esac
+    [[ -r "$root/runtime/gem5.$arch.opt.gz" ]] || fail "Missing runtime/gem5.$arch.opt.gz. Check your Git checkout."
+    target=(--platform "linux/$arch")
+    engine=(--runtime "/project/runtime/gem5.$arch.opt.gz")
+    # Prefer cached images. Both public registries must serve the identical
+    # pinned manifest, including when Docker Hub is unreachable.
+    images=("python@$exact" "mirror.gcr.io/library/python@$exact")
+    if [[ -n "${VMT_IMAGE:-}" ]]; then images=("$VMT_IMAGE"); fi
+    image=""
+    for ref in "${images[@]}"; do
+        if [[ "$(docker image inspect --format '{{.Architecture}}' "$ref" 2>/dev/null || true)" == "$arch" ]]; then
+            image="$ref"
+            break
+        fi
+    done
+    if [[ -z "$image" && -z "${VMT_IMAGE:-}" &&
+          "$(docker image inspect --format '{{.Architecture}}' "$exact" 2>/dev/null || true)" == "$arch" ]]; then
         image="$exact"
-    elif [[ -z "$image" ]]; then
-        image="$release"
     fi
-    if [[ "$(docker image inspect --format '{{.Architecture}}' "$image" 2>/dev/null || true)" != arm64 ]]; then
-        docker pull --platform linux/arm64 "$image" || fail "Could not pull the ARM64 runtime. Set VMT_IMAGE to your local Linux ARM64 Python 3.12 image. See README.md."
+    if [[ -z "$image" ]]; then
+        for ref in "${images[@]}"; do
+            if docker pull "${target[@]}" "$ref"; then image="$ref"; break; fi
+        done
     fi
-    target=(--platform linux/arm64)
-    engine=(--runtime /project/runtime/gem5.arm64.opt.gz)
+    [[ -n "$image" ]] || fail "Cannot pull the Linux/$arch runtime. Check Docker networking or set VMT_IMAGE. See docs/sandbox.md."
 fi
 printf 'Runtime: %s (host %s), simulated CPU: single ArmO3CPU, 2 slots\n' "$image" "$host"
 startup=(--rm --network=none --read-only --cap-drop=ALL

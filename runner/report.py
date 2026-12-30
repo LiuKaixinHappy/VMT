@@ -4,11 +4,14 @@ import argparse
 import csv
 import json
 from pathlib import Path
+from html import escape
 
 if __package__:
     from .report_html import render, show
+    from .sandbox_tables import tables
 else:
     from report_html import render, show
+    from sandbox_tables import tables
 
 
 def write_rows(path, fields, rows):
@@ -19,6 +22,23 @@ def write_rows(path, fields, rows):
             # Keep file paths, labels and error messages as text when opened in Excel.
             w.writerow({k:"'"+v if isinstance(v, str) and v.startswith(("=", "+", "-", "@", "\t", "\r")) else v
                         for k,v in r.items()})
+
+
+def setup_failure(dest, message):
+    """Surface input failures even when the launcher was opened from the desktop."""
+    write_rows(dest/"errors.csv", ["workload","run","message","raw"],
+               [dict(workload="", run="setup", message=message, raw="")])
+    page = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>沙箱评测未完成</title><style>
+body{{margin:10vh auto;max-width:48em;padding:0 1em;color:#153848;font:16px/1.7 system-ui}}
+pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff0ea;padding:1em;color:#993619}}
+</style><h1>沙箱评测未完成</h1><pre>{escape(message)}</pre>
+<p>没有生成有效的沙箱比较。请按上面的错误检查负载目录、静态 AArch64 ELF、
+<code>batches.json</code> 和可选的 <code>sandbox.json</code>。
+容器中的 <code>/project/workloads</code> 指本次输入目录。</p>
+<p>修正后重新启动 <code>sandbox.command</code>。<a href="errors.csv">下载错误记录</a></p></html>"""
+    (dest/"report.html").write_text(page, encoding="utf-8")
 
 
 def compare(row, n, roi_start=0):
@@ -46,7 +66,7 @@ def compare(row, n, roi_start=0):
     return r
 
 
-def report(dest: Path, results: list, sizes: list, *, descriptions=None, roi_start=0, ksim=False):
+def report(dest: Path, results: list, sizes: list, *, descriptions=None, roi_start=0, ksim=False, sandbox=None):
     runs, processes, summary, pairs, errors = [], [], [], [], []
     columns = ["workload","smt2_cycles"]
     metrics = ["fifo_cycles","vmt_cycles","speedup","throughput_gain_pct","time_saved_pct","switches"]
@@ -85,6 +105,11 @@ def report(dest: Path, results: list, sizes: list, *, descriptions=None, roi_sta
     write_rows(dest/"pairs.csv",list(pairs[0]),pairs)
     run_fields = ["roi_start","roi_end","barrier_tick","final_tick"] if roi_start else []
     proc_fields = ["roi_start_pc","roi_end_pc","roi_start_tick","roi_end_tick","pre_insts"] if roi_start else []
+    if sandbox:
+        run_fields += ["quantum", "running_slots", "switch_slots", "rms_slots", "drain_slots", "empty_slots"]
+        proc_fields += ["first_grant_tick"]
+        for name, fields, records in tables(results):
+            write_rows(dest/name, fields, records)
     if ksim:
         proc_fields += ["elf_entry_pc","entry_word","start_kind","resume_pc","stop_kind","stop_hits","path"]
     write_rows(dest/"runs.csv",["workload","tag","mode","n","cycles","ticks","insts","switches","exit_refills",
@@ -93,7 +118,7 @@ def report(dest: Path, results: list, sizes: list, *, descriptions=None, roi_sta
                                      "running_slot_cycles","elf_sha256","stdout_sha256","stderr_sha256",
                                      *proc_fields,"raw"],processes)
     write_rows(dest/"errors.csv",["workload","run","message","raw"],errors)
-    render(dest, pairs, errors, results, descriptions or {}, roi_start, ksim)
+    render(dest, pairs, errors, results, descriptions or {}, roi_start, ksim, sandbox)
     end_kind = "ksim windows" if ksim else "completed ROIs" if roi_start else "process exits"
     print(f"\n{len(runs)} validated simulations, {len(processes)} {end_kind}, "
           f"{len(pairs)} planned pairs, {len(errors)} errors. See report.html and summary.csv.")
@@ -130,7 +155,8 @@ def refresh(dest: Path):
     pairs = [compare(row, n, roi_start) for row in results for n in sizes]
     errors = [{"workload":row["workload"], "run":tag, "message":message}
               for row in results for tag, message in row["errors"].items()]
-    render(dest, pairs, errors, results, notes, roi_start, data["settings"].get("ksim", False))
+    render(dest, pairs, errors, results, notes, roi_start, data["settings"].get("ksim", False),
+           data["settings"].get("sandbox"))
 
 
 if __name__ == "__main__":

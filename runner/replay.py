@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-from run import ROOT, binary, digest, write_json, RELEASE
+from run import ROOT, binary, digest, write_json
 
 sys.path.insert(0, str(ROOT))
 import campaign
@@ -45,7 +45,7 @@ def main():
     sources = []
     with binary(args) as gem5:
         os.environ["GEM5_VMT"] = str(gem5)
-        records = {str(gem5): RELEASE if args.runtime else digest(gem5)}
+        records = {str(gem5): digest(gem5)}
         if campaign.BASE.is_file():
             records[str(campaign.BASE)] = digest(campaign.BASE)
         write_json(OUT/"binaries.json", records)

@@ -1,18 +1,31 @@
 # 跨进程 VMT · gem5 ARM O3
 
-在单核 ARM O3、两个执行槽上，测量同一批进程分别采用 FIFO 和 VMT 时的总周期。可直接运行仓库里的 8 组合成负载，也可以换成自己的 AArch64 程序。
+## 一键复现沙箱实验
 
-## 第一次运行
-
-安装 Git 和 Docker，启动 Docker 的 Linux 容器服务。在 macOS、Linux 或 WSL 的 Bash 终端执行以下命令。
+电脑上只需安装 **Git 和 Docker** 并启动 Linux 容器服务。支持 ARM64 和 x86-64，可在 macOS、Linux 或 Windows 的 WSL 下使用 Bash。首次运行需要联网拉取一个 Python 镜像。
 
 ```bash
-git clone https://github.com/LiuKaixinHappy/VMT.git
+git clone --depth 1 https://github.com/LiuKaixinHappy/VMT.git
 cd VMT
-./run.sh workloads 4 8
+bash sandbox.command --reproduce
 ```
 
-常规运行不需要准备 gem5 源码、交叉编译器或 Git LFS。脚本会使用锁定摘要的 Linux ARM64 Python 3.12 镜像，解压并核对仓库内的 gem5 25.1.0.1，再启动仿真。首次拉取镜像需要网络，仿真阶段关闭容器网络。
+看到 `PASS: both sandbox suites verified.` 表示两套实验均已通过复核。桌面端会尝试打开 `results/<本次运行>/report.html`。服务器上按终端最后的 `Report:` 路径取回整个结果目录，打开其中的 `report.html`。
+
+| 报告 | 内容 | 自动复核 |
+|---|---|---|
+| 标准负载 | 8 组负载 × 4、8 进程，30 档输入速率 | 152 次仿真、40 条原有参考记录、80 条沙箱参考记录 |
+| 入队顺序 | 固定长短任务集合，改变四种排队顺序，P99 目标为 9 ms | 76 次仿真、40 条沙箱参考记录 |
+
+仓库自带两种宿主架构的 gem5 25.1.0.1 可执行文件和全部测试负载。启动脚本按 Docker 服务端架构选择运行环境并校验模拟器，宿主机无需另装 Python、交叉编译器、gem5 或 Git LFS。仿真时关闭容器网络。两套实验的结果合计约 145 MiB。
+
+**换成自己的负载**时，把可信的静态 AArch64 Linux ELF 或切片放进 [inputs/](inputs/)，运行 `bash sandbox.command`。也可以直接运行 `bash sandbox.command "/path/to/my workloads"`。不带参数且输入目录为空时，自动复现两套内置实验。显式的 `--reproduce` 始终使用内置负载。
+
+沙箱报告对照独占运行、SMT2、FIFO、两档时间片 RR、VMT 和免除状态搬运及 ASID 成本的 VMT。逐任务完成时间和切换开销来自 gem5，P99 和达标 QPS 由固定批次排队模型估算。建议按业务 SLO 比较可持续的最高测试档位，再检查同一输入速率下的尾延迟和任务慢化。见[负载配置、指标解释与复核方法](docs/sandbox.md)。
+
+## 只运行周期对比
+
+使用原有的 `run.sh` 在单核 ARM O3、两个执行槽上比较同一批进程的 FIFO 和 VMT 总周期。追加 `--sandbox` 即可开启上述对照和尾延迟报告。
 
 | 目标 | 命令 |
 |---|---|
@@ -166,10 +179,9 @@ python3 -B runner/report.py "results/your-run-directory"
 
 ## 运行环境与复核
 
-- **Apple Silicon 或 Linux ARM64** 直接运行仓库中的 Linux ARM64 模拟器。实测整个示例结果目录约 28 MiB。建议预留至少 1 GiB 磁盘给仓库、镜像和一次标准结果，Docker 虚拟机自身另计。
-- **其他宿主架构** 优先使用本机已有的 `arm-o3-vmt:25.1.0.1`，否则先试 Docker 的 Linux ARM64 运行支持。若不可用，脚本调用 [build.sh](build.sh) 在 Docker 中编译适配宿主的 gem5。此路径还需要 `curl`、可访问 GitHub 和 Debian 的网络，建议准备 10 GiB 以上磁盘和 8 GiB 以上内存，首次编译可能耗时数小时。模拟的 ISA 始终为 ARM。
+- **运行环境**　ARM64 使用 Python 3.12，x86-64 使用 Python 3.13。两种环境都模拟 AArch64。第一次从 Docker Hub 拉取锁定摘要的镜像，拉取失败会尝试 Google 的 Docker Hub 缓存，镜像摘要保持不变。已缓存的镜像可直接复用。建议预留至少 1 GiB 磁盘空间，Docker 虚拟机另计。
 - 可用 `VMT_OUTPUT_DIR` 指定结果父目录，`VMT_WORKERS` 设置并行仿真数，默认 2。`VMT_TIMEOUT` 是每次仿真的宿主超时秒数，默认 3600。`VMT_MAX_TICKS` 是每次仿真的模拟 tick 上限，默认 50000000000。
-- 可用 `VMT_IMAGE` 指定本地 Linux ARM64 Python 3.12 运行镜像。`VMT_NATIVE_IMAGE` 指定带 `/usr/local/bin/gem5.opt` 的本机构建镜像。Linux 上也可用 `VMT_GEM5` 指向已打补丁的兼容二进制直接运行，需 Python 3.9+。原生模式无 Docker 隔离，绝对路径长度可能影响初始栈布局，精确比对建议沿用默认容器和挂载点。
+- 可用 `VMT_IMAGE` 指定与上述架构和 Python ABI 相符的本地 Linux 镜像。`VMT_NATIVE_IMAGE` 指定带 `/usr/local/bin/gem5.opt` 的本机构建镜像。Linux 上也可用 `VMT_GEM5` 指向已打补丁的兼容二进制直接运行，需 Python 3.9+。原生模式无 Docker 隔离，绝对路径长度可能影响初始栈布局，精确比对建议沿用默认容器和挂载点。
 
 ```bash
 VMT_WORKERS=1 VMT_OUTPUT_DIR="$HOME/vmt-results" ./run.sh workloads 8
@@ -184,6 +196,8 @@ python3 -B -m unittest discover -s tests
 ./tests/integration.sh
 python3 -B tests/roi_integration.py
 python3 -B tests/ksim_integration.py
+python3 -B tests/sandbox_integration.py
+python3 -B tests/clone_integration.py
 ```
 
 ### 修改微架构与复跑旧对照
