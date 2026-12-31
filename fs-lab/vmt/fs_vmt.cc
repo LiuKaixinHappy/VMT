@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#include <cstdlib>
+#include <iostream>
 #include "cpu/o3/fs_vmt.hh"
 
 #include "arch/arm/faults.hh"
@@ -13,6 +15,7 @@
 
 namespace gem5::o3
 {
+#include "cpu/o3/ksim.inc"
 namespace
 {
 // Model an architected, privileged-only VMT request. Reuse the SVC vector
@@ -70,6 +73,12 @@ FsVmt::event(uint64_t val)
     const bool blocked = val & (1ULL << 40);
     const bool preempt = val & (1ULL << 41);
     const bool requested = val & (1ULL << 42);
+    if (sliceMode) {
+        if (code == 1 || code == 4)
+            sliceOwner = tag;
+        if (code == 2 && sliceOwner == tag)
+            sliceOwner = 0;
+    }
     switch (code) {
       case 1: // register
         ++stats.registrations;

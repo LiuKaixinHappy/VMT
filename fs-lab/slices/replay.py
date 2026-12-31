@@ -1,0 +1,261 @@
+"""Full-system AArch64 snapshot batches, using the Linux scheduler and real O3 retirement."""
+import argparse, csv, gzip, hashlib, json, re, struct, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+FS=Path(__file__).resolve().parents[1]
+sys.path[:0]=[str(FS.parent/'runner'),str(FS)]
+import ksim
+from workloads import load_suite, check_elf, require
+from initramfs import pack
+from suite import validate, VARIANTS, digest
+
+def manifest(root,n,insts=None,end_pc=None,end_hits=None,start=False):
+    plan,_=load_suite(root,n)
+    require(plan,"no workload batches")
+    if not (root/'ksim.json').exists() and insts is None and end_pc is None:
+        require(not end_hits,'--end-hits requires --end-pc')
+        for batch in plan.values():
+            for job in batch:
+                job['ksim']=ksim.prepare(Path(job['elf']),dict(start_at_entry=start,end_marker=True))
+    else:
+        ksim.configure(root,plan,insts,end_pc,end_hits,start)
+    for batch in plan.values():
+        for row in batch:
+            require(Path(row['cwd'])==root, 'FS snapshot replay requires default cwd')
+    return plan
+
+def archive(batch):
+    files,ids={},{}
+    memory=0
+    for i,row in enumerate(batch):
+        src=Path(row['elf'])
+        require(not row['args'] and 'stdin' not in row and 'expected_stdout' not in row,
+                "FS snapshots do not support args, stdin or stdout validation")
+        if src not in ids:
+            require(src.stat().st_size < 128*1024**2,'ELF exceeds initrd limit')
+            ids[src]=len(ids)
+            files['elf'+str(ids[src])]=src.read_bytes()
+        cfg=row['ksim']
+        _,loads=check_elf(src)
+        segments=[]
+        for seg in loads:
+            if not seg['memsz']: continue
+            segments.append([seg['vaddr'],seg['memsz'],seg['filesz'],seg['offset'],
+                             7 if seg['executable'] else 3])
+        maps=cfg['maps']
+        for off,va,size in zip(maps[::3],maps[1::3],maps[2::3]):
+            segments.append([va,size,size,off,7])
+        memory+=sum((s[1]+s[0]%4096+4095)//4096*4096 for s in segments)
+        require(memory+sum(map(len,files.values())) < 400*1024**2,
+                'guest mappings plus initrd exceed safe 512 MiB guest budget, reduce --workers')
+        regs=[0]*34
+        mask=0
+        for j,val in zip(cfg['regs'][::2],cfg['regs'][1::2]):
+            mask |= 1<<j
+            regs[j]=val
+        fields=cfg['window']+[int(cfg['start_at_entry']),mask]+regs+[len(segments),ids[src]]+sum(segments,[])
+        files['job'+str(i)]=struct.pack('<'+'Q'*len(fields),*fields)
+    require(sum(map(len,files.values())) < 128*1024**2,'initrd too large for 512 MiB FS')
+    return pack((FS/'runtime/slice-init').read_bytes(),extra=files)
+
+
+def measured(folder,variant,jobs):
+    terminal=(folder/'system.terminal').read_text(errors='replace')
+    log=(folder/'run.log').read_text(errors='replace')
+    n=len(jobs)
+    require(f'SLICE_BOOT {n}\n' in terminal and 'SLICE_READY\n' in terminal and
+            'SLICE_FAULT' not in terminal and 'AGENT_ERROR' not in terminal,
+            f'{folder}: guest failed, inspect system.terminal')
+    def records(text,tag,width):
+        matches=re.findall('^'+tag+r' ([0-9 ]+)$',text,re.M)
+        rows=[list(map(int,x.split())) for x in matches]
+        require(len(rows)==n and all(len(x)==width for x in rows) and
+                sorted(x[0] for x in rows)==list(range(n)), f'{folder}: invalid {tag} records')
+        return sorted(rows)
+    tasks=records(terminal,'SLICE_TASK',6)
+    inside=log.split('FS_STOP begin-slice ')[-1].split('FS_STOP end-slice ')[0]
+    retired=records(inside,'KSIM_RETIRE',8)
+    require(len(set(x[1] for x in tasks))==n,'non-unique process IDs')
+    info=[]
+    for job,task,ret in zip(jobs,tasks,retired):
+        idx,pid,start,begin,nv,ni=task
+        _,tid,pc,last,count,path,seen,marker=ret
+        cfg=job['ksim']
+        entry,budget,end,hits,resume=cfg['window']
+        expected=entry if cfg['start_at_entry'] else (resume or start+4)
+        require(tid==pid and begin==pc==expected and count>0 and
+                (start==0)==cfg['start_at_entry'] and
+                (cfg['entry_word']!=ksim.DUMP or start==entry) and
+                (not budget or count==budget) and (not end or (last==end and seen==hits)) and
+                marker==int(not (budget or end)) and job.get('expected_insts',count)==count,
+                f'{folder}: ROI mismatch for {job["label"]}, worker {idx}: {task} {ret}')
+        info.append(dict(worker=idx,elf=job['label'],pid=pid,start=hex(start),first=hex(pc),
+                         last=hex(last),insts=count,path=hex(path),voluntary=nv,involuntary=ni))
+    ctxt=re.findall(r'^SLICE_DONE (\d+)$',terminal,re.M)
+    require(len(ctxt)==1,'missing guest completion')
+    signature=[[r[k] for k in ('worker','start','first','last','insts','path')] for r in info]
+    obs=dict(name='slice',workers=n,units=sum(x['insts'] for x in info),
+             checksum=hashlib.sha256(json.dumps(signature).encode()).hexdigest(),
+             voluntary=sum(x['voluntary'] for x in info),involuntary=sum(x['involuntary'] for x in info),
+             ctxt=int(ctxt[0]))
+    row,=validate(folder,variant,'slice',n,1,slice_observation=obs)
+    return row,info
+
+def write_json(file,data):
+    file.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
+
+def export(out,meta):
+    require(len(meta['cases'])==meta.get('planned',len(meta['cases'])), 'incomplete workload collection')
+    rows,details=[],[]
+    for key,item in meta['cases'].items():
+        for v in VARIANTS:
+            row,proc=measured(out/key/v,v,item['jobs'])
+            if v=='B0': base=row
+            require(row['checksum']==base['checksum'],f'{key}/{v}: path differs from B0')
+            row.update(name=key,speedup=base['cycles']/row['cycles'])
+            rows.append(row)
+            details.extend(dict(name=key,variant=v,**r) for r in proc)
+    for name,records in [('results',rows),('processes',details)]:
+        with (out/(name+'.csv')).open('w',encoding='utf-8-sig',newline='') as stream:
+            w=csv.DictWriter(stream,fieldnames=list(records[0]),lineterminator='\n')
+            w.writeheader()
+            for record in records:
+                w.writerow({k:"'"+v if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v
+                            for k,v in record.items()})
+    write_json(out/'results.json',rows)
+    render(out,meta,rows)
+    print('PASS',len(rows),'FS windows,',len(details),'processes.',out/'report.html')
+
+def runtime(lab):
+    rt=FS/'runtime'
+    for line in (rt/'SHA256SUMS').read_text().splitlines():
+        sha,name=line.split()
+        require(digest(rt/name)==sha,'runtime checksum failure: '+name)
+    (lab/'linux-6.12').mkdir()
+    for name in ('gem5.opt','linux-6.12/vmlinux'):
+        with gzip.open(rt/(Path(name).name+'.gz')) as src:
+            (lab/name).write_bytes(src.read())
+    (lab/'gem5.opt').chmod(0o755)
+    (lab/'boot.arm64').write_bytes((rt/'boot.arm64').read_bytes())
+
+def run(args):
+    if args.verify:
+        out=args.verify.resolve(strict=True)
+        return export(out,json.loads((out/'experiment.json').read_text()))
+    require(args.max_ticks>0,'--max-ticks must be positive')
+    require(args.inputs is not None and args.roi,'supply DIR --roi')
+    require(2<=args.workers<=32 and args.workers%2==0 and args.jobs>0,
+            'use an even --workers from 2 to 32, positive --jobs')
+    plan=manifest(args.inputs.resolve(strict=True),args.workers,args.insts,args.end_pc,
+                  args.end_hits,args.start_at_entry)
+    if args.only:
+        require(all(k in plan for k in args.only),'unknown --only name. Choices: '+str(list(plan)))
+        plan={k:plan[k] for k in args.only}
+    parent=args.output.resolve()
+    parent.mkdir(parents=True,exist_ok=True)
+    out=Path(tempfile.mkdtemp(prefix='fs-',dir=parent))
+    print('Results:',out,flush=True)
+    image=args.image
+    if not image:
+        local='vmt-runtime:python3.12.13-arm64-57cd7c3a7a27'
+        image=local if not subprocess.call(['docker','image','inspect',local],
+              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) else 'python@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de'
+    meta=dict(planned=len(plan),workers=args.workers,image=image,argv=sys.argv[1:],cases={},
+              runtime=(FS/'runtime/SHA256SUMS').read_text())
+    subprocess.run(['docker','run','--rm','--network=none','--platform','linux/arm64',image,
+                    'python3','-c','import platform; assert platform.machine()=="aarch64"'],check=True)
+    with tempfile.TemporaryDirectory(dir=out,prefix='runtime-') as tmp:
+        lab=Path(tmp)
+        runtime(lab)
+        write_json(out/'experiment.json',meta)
+        for index,(label,batch) in enumerate(plan.items(),1):
+            key=f'S{index:03d}'
+            folder=out/key
+            folder.mkdir()
+            cpio=archive(batch)
+            (lab/'init.cpio').write_bytes(cpio)
+            jobs=[{k:r[k] for k in ('label','sha256','ksim','expected_insts') if k in r} for r in batch]
+            meta['cases'][key]=dict(label=label,jobs=jobs,initrd=hashlib.sha256(cpio).hexdigest())
+            write_json(out/'experiment.json',meta)
+            print(key,label,flush=True)
+            def simulate(v):
+                path=folder/v
+                path.mkdir()
+                cmd=['docker','run','--rm','--platform','linux/arm64','--network=none','--ulimit','core=0',
+                     '-e','VMT_FS_KSIM=1','-e',f'SLICE_MAX_TICKS={args.max_ticks}','-v',f'{lab}:/lab:ro','-v',f'{FS}:/cfg:ro',
+                     '-v',f'{path}:/out','-w','/lab',image,'bash','/cfg/one.sh',v,'slice',str(args.workers),'1','/out']
+                print('START',key,v,flush=True)
+                if subprocess.run(cmd).returncode:
+                    raise RuntimeError(f'{key}/{v}: inspect {path}/run.log and system.terminal')
+                row,_=measured(path,v,jobs)
+                print('PASS',key,v,row['cycles'],'cycles,',row['osSwitches'],'switches',flush=True)
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                list(pool.map(simulate,VARIANTS))
+    export(out,meta)
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('inputs',type=Path,nargs='?')
+    p.add_argument('--verify',type=Path,help='recheck an existing output directory without Docker')
+    p.add_argument('--roi',action='store_true')
+    p.add_argument('--workers',type=int,default=16)
+    p.add_argument('--only',action='append',help='workload name, repeatable')
+    p.add_argument('--jobs',type=int,default=3)
+    p.add_argument('--max-ticks',type=int,default=5000000000000,help='simulation tick limit per stage')
+    p.add_argument('--output',type=Path,default=FS.parent/'results')
+    p.add_argument('--image')
+    p.add_argument('--start-at-entry',action='store_true')
+    stop=p.add_mutually_exclusive_group()
+    stop.add_argument('--insts',type=int)
+    stop.add_argument('--end-pc')
+    p.add_argument('--end-hits',type=int)
+    run(p.parse_args())
+
+
+def render(out,meta,rows):
+    from html import escape
+    import shlex
+    cases=meta['cases']
+    require(bool(cases),'empty experiment')
+    template=(FS/'report.html.in').read_text()
+    def replace_block(start,end,text):
+        nonlocal template
+        i=template.index(start)
+        j=template.index(end,i)
+        template=template[:i]+text+template[j:]
+    # Reuse the FS report's layout, measurements, hardware description and
+    # controls. Keep conclusions specific to the synthetic suite out of this report.
+    replace_block('<h3 style="margin-top:24px">','<section id="events">','</section>\n')
+    replace_block('<section id="extra"','<section id="design">','')
+    replace_block('if(data.extended.length)','const views=', '')
+    replace_block('const labels=', 'const cases=', 'const labels=data.labels;\n')
+    replace_block("$('lead').textContent=", 'const views=', """
+$('lead').textContent=data.meta.workers+' 个进程 · '+sc.length+' 批切片 · 每批独立启动 Linux。相对 EEVDF，周期最少的 VMT 配置耗时变化为 '+pct(1/V.speedup-1)+'，KCC 为 '+pct(1/K.speedup-1)+'。负值表示用时缩短。';
+""")
+    template=template.replace('Agent 沙箱，增加虚拟上下文能快多少？','切片重放 · EEVDF、VMT 与 KCC').replace(
+        '八项','全部负载').replace('不含 grep 子进程','只覆盖起点放行后至结束处理的区间')
+    cmd=escape(shlex.join(['./run-fs.sh',*meta['argv']])).replace('@@DATA@@','&#64;&#64;DATA&#64;&#64;')
+    names={'total':'全部合计'}
+    index=''
+    for key,case in cases.items():
+        label=escape(case['label']).replace('@@DATA@@','&#64;&#64;DATA&#64;&#64;')
+        names[key]=key+' · '+label
+        b=next(r for r in rows if r['variant']=='B0' and r['name']==key)
+        index+=f'<tr><td>{key} · {label}</td><td>{b["units"]:,}</td><td>{b["osSwitches"]}</td><td>{b["osTickSwitches"]}</td></tr>'
+    replace_block('<section id="work">','<details class="panel"><summary>查看 SHA-256',f"""
+<section id="work"><h2><span class="idx">04</span>切片与计时边界</h2>
+<p>每批 {meta['workers']} 个独立 Linux 进程。单文件会创建多个副本，混合队列按清单顺序循环。每批各配置单独启动，合计用周期之和求比。</p>
+<div class="panel scroller"><table><thead><tr><th>负载</th><th>全批切片指令</th><th>B0 内核切换</th><th>B0 时钟触发</th></tr></thead><tbody>{index}</tbody></table></div>
+<div class="panel box"><p>每个工作进程遇到实际执行的 0xff410110 后等待统一放行，显式入口模式从首条指令开始。终点为 0xff400110、指定用户指令数或第 K 次提交指定 PC。两个标记不计入切片指令。各进程的起止地址、指令数和路径摘要必须与 B0 匹配。</p>
+<p>总周期覆盖父进程放行至全部工作进程停泊，包含屏障、信号返回、结束陷入、内核切换和等待。总提交指令包含这些额外路径。短窗口可能由测量开销主导。单次测量不代表统计显著性。用户态快照不会还原原机器的网络、文件描述符或完整调度历史。</p></div></section>
+<section id="repeat"><h2><span class="idx">05</span>复测与数据核对</h2>
+<p>在仓库根目录执行原命令。换机器时请替换输入和输出目录。</p><pre>{cmd}</pre>
+<p>每行原始证据位于 S编号/配置名/。查看 <a href="processes.csv">processes.csv</a> 核对每个进程，<a href="results.csv">results.csv</a> 包含各批各组统计。原始日志可通过以下命令离线复核。</p>
+<pre>./run-fs.sh --verify "/path/to/results/fs-xxxx"</pre>
+""")
+    data=dict(rows=rows,scenarios=list(cases),variants=VARIANTS,labels=names,meta=meta)
+    payload=json.dumps(data,ensure_ascii=False).replace('<','\\u003c')
+    (out/'report.html').write_text(template.replace('@@DATA@@',payload),encoding='utf8')
+
+if __name__=='__main__':
+    main()

@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-def pack(program, busybox, agent_source):
+def pack(program, busybox=None, agent_source=None, extra=None):
     if program[:6] != b'\x7fELF\x02\x01' or program[18:20] != b'\xb7\x00':
         raise ValueError("expected an AArch64 ELF64 /init")
     out = bytearray()
@@ -18,10 +18,14 @@ def pack(program, busybox, agent_source):
         add(directory,0o40755)
     add('dev/console',0o20600,major=5,minor=1)
     add('dev/null',0o20666,major=1,minor=3)
-    if busybox[18:20] != b'\xb7\x00':
+    if extra is not None:
+        for name,data in extra.items():
+            add(name,0o100444,data)
+    elif busybox[18:20] != b'\xb7\x00':
         raise ValueError("busybox must be Arm64")
-    add('bin/busybox',0o100755,busybox)
-    add('repo/agent.c',0o100644,agent_source)
+    else:
+        add('bin/busybox',0o100755,busybox)
+        add('repo/agent.c',0o100644,agent_source)
     add('init',0o100755,program)
     add('TRAILER!!!')
     out.extend(b'\0'*(-len(out)%512))

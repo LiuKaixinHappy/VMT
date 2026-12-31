@@ -1,5 +1,7 @@
 # 单核 ARM O3 的 EEVDF、跨进程 VMT 与 KCC
 
+> **当前分支 · Linux FS 切片九组实验**　[另一台机器的执行说明](../docs/fs-slices.md)　从仓库根运行 `./run-fs.sh tests/ksim --roi --only mixed --workers 16`。使用自己的目录请看说明里的 ROI 选项。根目录 `run.sh` 是另一套 SE 双槽对照。
+
 分支 `experiment/arm64-fs-eevdf-vmt-kcc` 从 9085905 分出。FS 实验与仓库根目录原有 SE 实验独立运行。把一个硬件线程上的 16 个独立进程交给 Linux v6.12，B0 只运行带标记的 EEVDF，V2 至 V16 添加 2、4、8、16 项硬件调度提示表，K2 至 K16 添加相同数量的内核寄存器副本。三者共享系统镜像。实验不测 SMT2 并行执行。
 
 ## 直接使用带二进制的复测包

@@ -29,7 +29,36 @@ class Edits:
                 path.write_text(text)
 
 
+def slice_hooks(ed, root):
+    o = root / "src/cpu/o3"
+    ed.files[o / "ksim.inc"] = (HERE / "ksim.inc").read_text()
+    ed.after(o / "commit.cc", "namespace o3\n{\n",
+             "Addr sliceRedirect(CPU *, const DynInstPtr &);\n")
+    ed.before(o / "commit.cc", "                if (drainPending) {\n", """
+                if (FullSystem) {
+                    if (auto target = sliceRedirect(cpu, head_inst)) {
+                        pc[tid]->set(target);
+                        squashAfter(tid, head_inst);
+                        break;
+                    }
+                }
+""")
+    ed.after(root / "src/arch/arm/decoder.cc", "    ExtMachInst this_emi(emi);\n", """
+    // Keep memory bytes unchanged. Speculatively fetched markers have no
+    // external effects. START raises a precise userspace breakpoint and END
+    // is an inert ORR observed only after architectural retirement.
+    static const bool slices = std::getenv("VMT_FS_KSIM") != nullptr;
+    if (slices && this_emi.aarch64 && !(pc.instAddr() >> 63)) {
+        if (this_emi.instBits == 0xff410110)
+            this_emi.instBits = 0xd4208220;
+        else if (this_emi.instBits == 0xff400110)
+            this_emi.instBits = 0xaa1ffbff;
+    }
+""")
+
+
 def gem5(ed, root):
+    slice_hooks(ed, root)
     o = root / "src/cpu/o3"
     for name in ("fs_vmt_table.hh", "fs_vmt.hh", "fs_vmt.cc"):
         if (o / name).exists():

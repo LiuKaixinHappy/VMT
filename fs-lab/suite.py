@@ -36,7 +36,7 @@ def digest(path):
     return h.hexdigest()
 
 
-def validate(folder, variant, mode, workers, scale):
+def validate(folder, variant, mode, workers, scale, *, slice_observation=None):
     raw = (folder/'run.log').read_text(errors='replace')
     check('FS_COMPLETE' in raw and 'switching cpus' in raw, 'incomplete FS run')
     cfg = json.loads((folder/'config.json').read_text())
@@ -64,7 +64,11 @@ def validate(folder, variant, mode, workers, scale):
     check(s['mem']['type']=='SimpleMemory' and s['mem']['latency']==50000 and
           s['mem']['range']=='2147483648:2684354560' and float(s['mem']['bandwidth'])==37,
           'memory mismatch')
-    guest = parse_log((folder/'system.terminal').read_text(errors='replace'),
+    if mode=='slice':
+        check(slice_observation is not None,'missing validated snapshot record')
+        guest=[slice_observation]
+    else:
+        guest = parse_log((folder/'system.terminal').read_text(errors='replace'),
                       mode=mode,workers=workers,scale=scale,guest=True,require_registration=True)
     times=[json.loads(t) for t in (folder/'times.jsonl').read_text().splitlines()]
     check(len(times)==len(guest),'ROI count mismatch')

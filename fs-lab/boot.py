@@ -13,7 +13,7 @@ p.add_argument('--bootloader')
 p.add_argument('--save-offset',type=int,default=12)
 p.add_argument('--require-registration',action='store_true')
 p.add_argument('--variant', choices=('B0','V2','V4','V8','V16','K2','K4','K8','K16'),default='B0')
-p.add_argument('--mode', choices=('probe','smoke','all','rpc','pipe','file','futex','cpu','chase','mixed','tool'), default='all')
+p.add_argument('--mode', choices=('probe','smoke','all','rpc','pipe','file','futex','cpu','chase','mixed','tool','slice'), default='all')
 p.add_argument('--workers', type=int, default=16)
 p.add_argument('--scale', type=int, default=1)
 p.add_argument('--switch-pc',type=lambda s:int(s,0))
@@ -108,7 +108,8 @@ dtb.writeDtbFile(str(out/'system.dtb'))
 m5.instantiate()
 def until_exit(stage):
     print('FS_WAIT',stage,m5.curTick(),flush=True)
-    e = m5.simulate(a.max_ticks)
+    limit = int(os.environ.get('SLICE_MAX_TICKS',a.max_ticks)) if a.mode=='slice' and stage!='boot' else a.max_ticks
+    e = m5.simulate(limit)
     print('FS_STOP',stage,m5.curTick(),e.getCause(),e.getCode(),flush=True)
     if 'm5_exit' not in e.getCause() or e.getCode() != 0:
         raise RuntimeError('Unexpected stop at '+stage)
