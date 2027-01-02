@@ -4,6 +4,7 @@
 #undef main
 #include <ucontext.h>
 typedef unsigned long U;
+#include "group.h"
 struct spec {
     U entry, budget, end, hits, resume, direct, mask, regs[34], nr;
 };
@@ -23,8 +24,8 @@ static void arm_window(U first)
 {
     register U a asm("x0")=0x4b53494d, b asm("x1")=first, c asm("x2")=cfg.budget,
                d asm("x3")=cfg.end, e asm("x4")=cfg.hits, f asm("x5")=(U)finished,
-               g asm("x6")=slot;
-    asm volatile(".inst 0xaa00bbff"::"r"(a),"r"(b),"r"(c),"r"(d),"r"(e),"r"(f),"r"(g):"memory");
+               g asm("x6")=slot, h asm("x7")=(U)save_group, i asm("x8")=(U)restore_group;
+    asm volatile(".inst 0xaa00bbff"::"r"(a),"r"(b),"r"(c),"r"(d),"r"(e),"r"(f),"r"(g),"r"(h),"r"(i):"memory");
 }
 
 static void trap(int sig, siginfo_t *si, void *ctx)
@@ -64,10 +65,18 @@ static void trap(int sig, siginfo_t *si, void *ctx)
     r->first=m->pc;
     r->pid=getpid();
     CHECK(prctl(PR_AGENT_VMT,1UL,0UL,0UL,0UL));
+    if (group) {
+        memcpy(frame,m->regs,sizeof m->regs);
+        frame[31]=m->sp;
+        frame[32]=m->pstate & 0xf0000000UL;
+        frame[33]=(cfg.mask>>33)&1 ? cfg.regs[33] : saved_tls;
+        arm_window(m->pc);
+        m->pc=(U)enter_group;
+    }
     increment(&ctl->ready);
     until(&ctl->run,1);
     CHECK(getrusage(RUSAGE_SELF,&before_run));
-    arm_window(m->pc);
+    if (!group) arm_window(m->pc);
     if((cfg.mask>>33)&1)
         asm volatile("msr tpidr_el0,%0"::"r"(cfg.regs[33]):"memory");
 }
@@ -76,6 +85,7 @@ static void launch(int id)
 {
     is_child=1;
     slot=id;
+    group=access("/group",F_OK)==0;
     char file[32];
     snprintf(file,sizeof file,"/job%d",id);
     int fd=open(file,O_RDONLY);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include <cstdlib>
+#include <deque>
 #include <iostream>
 #include "cpu/o3/fs_vmt.hh"
 
@@ -73,6 +74,7 @@ FsVmt::event(uint64_t val)
     const bool blocked = val & (1ULL << 40);
     const bool preempt = val & (1ULL << 41);
     const bool requested = val & (1ULL << 42);
+    if (groupMode && code==4) groupDispatch(tag);
     if (sliceMode) {
         if (code == 1 || code == 4)
             sliceOwner = tag;
@@ -115,6 +117,12 @@ FsVmt::event(uint64_t val)
 void
 FsVmt::retire(const DynInstPtr &inst)
 {
+    fatal_if(groupMode && executing && !inGroupIrq && (inst->pcState().instAddr() >> 63),
+             "interrupted owner=%u executing=%u vector=%#x ELR=%#x ESR=%#x FAR=%#x",
+             sliceOwner,executing,inst->pcState().instAddr(),
+             cpu->readMiscRegNoEffect(ArmISA::MISCREG_ELR_EL1,0),
+             cpu->readMiscRegNoEffect(ArmISA::MISCREG_ESR_EL1,0),
+             cpu->readMiscRegNoEffect(ArmISA::MISCREG_FAR_EL1,0));
     const auto tid = inst->threadNumber;
     auto *tc = cpu->tcBase(tid);
     if (tracking() && inst->isLoad() && ArmISA::currEL(tc) == ArmISA::EL0)
@@ -143,6 +151,12 @@ FsVmt::sent(const DynInstPtr &inst, const void *req)
 void
 FsVmt::response(const DynInstPtr &inst, const void *req)
 {
+    if (pending.count(inst->seqNum)) {
+        auto id=pending.at(inst->seqNum);
+        if (members.at(id).wait==inst->seqNum) members.at(id).wait=0;
+        pending.erase(inst->seqNum);
+        std::cout<<"HW_RETURN "<<id<<" "<<inst->seqNum<<" "<<curTick()<<std::endl;
+    }
     const auto it = loads.find(inst->seqNum);
     if (it == loads.end() || it->second.sender != req)
         return;
@@ -154,11 +168,22 @@ FsVmt::response(const DynInstPtr &inst, const void *req)
     loads.erase(it);
 }
 
+Addr
+FsVmt::exchange(const DynInstPtr &inst)
+{
+    if (!groupMode || !tracking() || !inst->isLoad() || inst->isExecuted() ||
+        inst->readyToCommit() || inst->isSquashed() || inst->getFault()!=NoFault)
+        return 0;
+    auto it=loads.find(inst->seqNum);
+    if (it==loads.end()) return 0;
+    return groupCheck(cpu,inst,table,uint64_t(cpu->curCycle())-it->second.start);
+}
+
 Fault
 FsVmt::check(const DynInstPtr &inst)
 {
     const auto now = uint64_t(cpu->curCycle());
-    if (!tracking() || now < allowAfter || !inst->isLoad() ||
+    if (groupMode || !tracking() || now < allowAfter || !inst->isLoad() ||
         inst->isExecuted() || inst->readyToCommit() || inst->isSquashed() ||
         inst->getFault() != NoFault || inst->inHtmTransactionalState())
         return NoFault;

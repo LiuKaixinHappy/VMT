@@ -24,8 +24,9 @@ def manifest(root,n,insts=None,end_pc=None,end_hits=None,start=False):
             require(Path(row['cwd'])==root, 'FS snapshot replay requires default cwd')
     return plan
 
-def archive(batch):
+def archive(batch,group=False):
     files,ids={},{}
+    if group: files["group"]=b"1"
     memory=0
     for i,row in enumerate(batch):
         src=Path(row['elf'])
@@ -57,6 +58,88 @@ def archive(batch):
         files['job'+str(i)]=struct.pack('<'+'Q'*len(fields),*fields)
     require(sum(map(len,files.values())) < 128*1024**2,'initrd too large for 512 MiB FS')
     return pack((FS/'runtime/slice-init').read_bytes(),extra=files)
+
+
+def hardware_events(log,pids,variant):
+    pending={}
+    seen=set()
+    selected=None
+    swaps=0
+    swaps_at={}
+    returns_at={}
+    latencies=[]
+    remaining=[]
+    interrupts={}
+    parked={}
+    parks=0
+    irqs=0
+    early=0
+    for line in log.splitlines():
+        if line.startswith('GROUP_PARK '):
+            a,b,_=map(int,line.split()[1:])
+            require(a in interrupts and interrupts[a][0]==b and a not in parked,
+                    'unexpected group park')
+            parked[a]=(b,selected)
+            selected=None
+            parks+=1
+            continue
+        if line.startswith('GROUP_RESUME '):
+            a,b=map(int,line.split()[1:])
+            require(a in parked and parked[a][0]==b and selected is None,
+                    'unexpected group resume')
+            _,selected=parked.pop(a)
+            continue
+        if not line.startswith('HW_'):
+            continue
+        tag,*fields=line.split()
+        values=list(map(int,fields))
+        if tag in ('HW_IRQ','HW_ERET'):
+            a,b,tick=values
+            require({a,b}<=pids,'invalid IRQ identity')
+            if tag=='HW_IRQ':
+                require(a not in interrupts,'nested group interrupt')
+                interrupts[a]=(b,tick)
+                irqs+=1
+            else:
+                require(a not in parked and a in interrupts and interrupts[a][0]==b and
+                        interrupts[a][1]<=tick,'invalid IRQ return')
+                del interrupts[a]
+            continue
+        require(variant.startswith('V'),f'{variant}: unexpected hardware event')
+        if tag=='HW_MISS':
+            a,b,seq,start,notify,now=values
+            require(start<=notify<=now and seq not in seen and selected is None,
+                    'invalid LLC event')
+            pending[seq]=(a,now)
+            seen.add(seq)
+            selected=(a,b,seq,now)
+        elif tag=='HW_RETURN':
+            a,seq,tick=values
+            require(seq in pending and pending[seq][0]==a and pending[seq][1]<=tick,
+                    'unexpected load response')
+            returns_at[seq]=tick
+            remaining.append(tick-pending[seq][1])
+            del pending[seq]
+        elif tag=='HW_SWAP':
+            a,b,tick=values
+            require(a!=b and {a,b}<=pids,'invalid hardware handoff')
+            if selected:
+                require(selected[:2]==(a,b) and tick>=selected[3],'wrong handoff target')
+                swaps_at[selected[2]]=tick
+                latencies.append(tick-selected[3])
+                early+=selected[2] in pending
+                selected=None
+            swaps+=1
+        else:
+            raise ValueError('unknown hardware event '+tag)
+    require(not parked and not interrupts and not pending and selected is None,'unpaired hardware events')
+    def median_cycles(ticks):
+        # 2 GHz O3 is checked by validate(). Use nearest rank.
+        return sorted(ticks)[(len(ticks)-1)//2]/500 if ticks else 0
+    return dict(hwSwaps=swaps,hwMisses=len(seen),hwReturns=len(seen),
+                hwBeforeReturn=early,hwParks=parks,hwIrqs=irqs,hwSaveP50=median_cycles(latencies),
+                hwRemainingP50=median_cycles(remaining),
+                hwMarginP50=median_cycles([returns_at[i]-t for i,t in swaps_at.items()]))
 
 
 def measured(folder,variant,jobs):
@@ -99,6 +182,7 @@ def measured(folder,variant,jobs):
              voluntary=sum(x['voluntary'] for x in info),involuntary=sum(x['involuntary'] for x in info),
              ctxt=int(ctxt[0]))
     row,=validate(folder,variant,'slice',n,1,slice_observation=obs)
+    row.update(hardware_events(inside,{t[1] for t in tasks},variant))
     return row,info
 
 def write_json(file,data):
@@ -110,6 +194,8 @@ def export(out,meta):
     for key,item in meta['cases'].items():
         for v in VARIANTS:
             row,proc=measured(out/key/v,v,item['jobs'])
+            if meta.get('hw_group'):
+                require(row['requests']==0,'unexpected scheduling trap in group')
             if v=='B0': base=row
             require(row['checksum']==base['checksum'],f'{key}/{v}: path differs from B0')
             row.update(name=key,speedup=base['cycles']/row['cycles'])
@@ -167,12 +253,13 @@ def run(args):
     with tempfile.TemporaryDirectory(dir=out,prefix='runtime-') as tmp:
         lab=Path(tmp)
         runtime(lab)
+        meta['hw_group']=args.hw_group
         write_json(out/'experiment.json',meta)
         for index,(label,batch) in enumerate(plan.items(),1):
             key=f'S{index:03d}'
             folder=out/key
             folder.mkdir()
-            cpio=archive(batch)
+            cpio=archive(batch,args.hw_group)
             (lab/'init.cpio').write_bytes(cpio)
             jobs=[{k:r[k] for k in ('label','sha256','ksim','expected_insts') if k in r} for r in batch]
             meta['cases'][key]=dict(label=label,jobs=jobs,initrd=hashlib.sha256(cpio).hexdigest())
@@ -184,6 +271,7 @@ def run(args):
                 cmd=['docker','run','--rm','--platform','linux/arm64','--network=none','--ulimit','core=0',
                      '-e','VMT_FS_KSIM=1','-e',f'SLICE_MAX_TICKS={args.max_ticks}','-v',f'{lab}:/lab:ro','-v',f'{FS}:/cfg:ro',
                      '-v',f'{path}:/out','-w','/lab',image,'bash','/cfg/one.sh',v,'slice',str(args.workers),'1','/out']
+                if args.hw_group: cmd[2:2]=['-e','VMT_FS_GROUP=1']
                 print('START',key,v,flush=True)
                 if subprocess.run(cmd).returncode:
                     raise RuntimeError(f'{key}/{v}: inspect {path}/run.log and system.terminal')
@@ -197,6 +285,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('inputs',type=Path,nargs='?')
     p.add_argument('--verify',type=Path,help='recheck an existing output directory without Docker')
+    p.add_argument('--hw-group',action='store_true',help='trusted bounded EL0 snapshots only')
     p.add_argument('--roi',action='store_true')
     p.add_argument('--workers',type=int,default=16)
     p.add_argument('--only',action='append',help='workload name, repeatable')
@@ -234,6 +323,28 @@ $('lead').textContent=data.meta.workers+' 个进程 · '+sc.length+' 批切片 �
 """)
     template=template.replace('Agent 沙箱，增加虚拟上下文能快多少？','切片重放 · EEVDF、VMT 与 KCC').replace(
         '八项','全部负载').replace('不含 grep 子进程','只覆盖起点放行后至结束处理的区间')
+    if meta.get('hw_group'):
+        replace_block('<article><h3>V ·','<article><h3>K ·',"""
+<article><h3>V · 受限跨进程 VMT 原型</h3><p>EEVDF 决定谁进入执行窗口。窗口内由模拟硬件在就绪且驻留的独立地址空间间轮转。V4 含当前执行者，最多另有三个候选。所有配置都经相同入口恢复初始现场。</p></article>
+""")
+        replace_block('<div class="panel box"><h3>VMT','<div class="panel box"><h3>KCC',"""
+<div class="panel box"><h3>进程 A 等待数据时，谁运行？</h3>
+<ol><li>L2 读未命中按物理行匹配，标签延迟加三周期后通知。触发读到达 ROB 队首仍未完成时，轮转队列跳过未就绪、非驻留和已完成的进程。没有候选就继续等。</li>
+<li>硬件撤销该读及更年轻指令。原请求继续。A 通过用户态保存序列写入自己的私有页，屏障后硬件切换 TTBR0 和 TTBR1，B 通过恢复序列加载现场。整个过程占用真实 O3 和缓存资源。</li>
+<li>B 完成时先归还 Linux 所有者。已完成的进程以后被 EEVDF 选中时直接走结束处理。内核记账仍归原所有者。IRQ 时先恢复原任务页表，原任务直接返回时续跑。IRQ 触发调度时保留交接状态，等 Linux 再次选中原任务时恢复。遇到借用冲突或同步异常则中止。</li></ol>
+<p>限可信、无系统调用、固定 TLS 的短切片。尚无论文的受保护 RMS、按脏位选择寄存器、译码后注入、推测切换和重叠恢复。当前现场布局为 800 B，TLS 固定，使用用户态映射和屏障。速度仅代表此原型。</p></div>
+""")
+        replace_block("$('reading').innerHTML=", "$('scene').innerHTML=", """
+$('reading').innerHTML=V.variant+' 触发 '+fmt(V.hwMisses)+' 次访存换出，含归还共 '+fmt(V.hwSwaps)+' 次硬件交接，专用调度异常 '+fmt(V.requests)+' 次。硬件交接和 Linux 切换分别计数。';
+""")
+        replace_block(" block(['requests'", " block(['kccSaveComplete'", """
+ block(['hwMisses','hwReturns','hwSwaps','hwBeforeReturn','hwIrqs','hwParks','hwSaveP50','hwRemainingP50','hwMarginP50','requests','evictions'],['触发换出','原读返回','硬件交接','早于返回','组内 IRQ','挂起','交接 P50','原读 P50','剩余 P50','专用异常','驻留淘汰'],'触发换出只计成功选中候选的读。原读返回按触发请求序号配对。硬件交接包含完成后归还。早于返回指完成页表交接时触发读仍在途，不保证新进程已经执行有效指令。组内 IRQ 只计配对返回的中断。挂起计中断期间因 Linux 调度而暂停的次数。前两项 P50 均从决定换出算起，分别到更换页表和原读返回，单位为周期。剩余 P50 按每次原读返回减交接时刻求中位数，负值表示交接前原读已经返回。交接 P50 未包含新进程恢复阶段。无样本显示 0。专用异常应为零。','V')+
+""")
+        template=template.replace("const get=(s,v)=>", """
+if (sc.length>1) for(const v of vs)
+  for(const key of ['hwSaveP50','hwRemainingP50','hwMarginP50']) all[v][key]='—';
+const get=(s,v)=>""")
+        template=template.replace("committed:['提交指令'", "hwSwaps:['硬件交接','含组内轮转和归还。'],committed:['提交指令'")
     cmd=escape(shlex.join(['./run-fs.sh',*meta['argv']])).replace('@@DATA@@','&#64;&#64;DATA&#64;&#64;')
     names={'total':'全部合计'}
     index=''
@@ -241,6 +352,14 @@ $('lead').textContent=data.meta.workers+' 个进程 · '+sc.length+' 批切片 �
         label=escape(case['label']).replace('@@DATA@@','&#64;&#64;DATA&#64;&#64;')
         names[key]=key+' · '+label
         b=next(r for r in rows if r['variant']=='B0' and r['name']==key)
+        if meta.get('hw_group'):
+            candidates=[r for r in rows if r['name']==key and r['variant'].startswith('V')]
+            active=max(candidates,key=lambda r:r['hwSwaps'])
+            note=(f"交接最多的 {active['variant']} 共交接 {active['hwSwaps']:,} 次，"
+                  f"页表切换后至原读返回的中位间隔为 {active['hwMarginP50']:g} 周期。"
+                  "这段时间还需容纳恢复和重新取指。" if active['hwSwaps'] else
+                  "本批未发生硬件交接，无法测量切换的净收益。")
+            label+=f'<br><small>{note}</small>'
         index+=f'<tr><td>{key} · {label}</td><td>{b["units"]:,}</td><td>{b["osSwitches"]}</td><td>{b["osTickSwitches"]}</td></tr>'
     replace_block('<section id="work">','<details class="panel"><summary>查看 SHA-256',f"""
 <section id="work"><h2><span class="idx">04</span>切片与计时边界</h2>

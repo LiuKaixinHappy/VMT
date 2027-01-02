@@ -24,6 +24,7 @@ class FsVmt
     void retire(const DynInstPtr &inst);
     void sent(const DynInstPtr &inst, const void *request);
     void response(const DynInstPtr &inst, const void *request);
+    Addr exchange(const DynInstPtr &inst);
     Fault check(const DynInstPtr &inst);
 
   private:

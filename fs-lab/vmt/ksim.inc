@@ -1,4 +1,4 @@
-// Test instrumentation for a single O3 CPU. Never used for scheduling.
+// Test instrumentation for a single O3 CPU.
 namespace {
 struct Slice {
     uint64_t begin, budget, end, hits, finish, index;
@@ -9,6 +9,8 @@ const bool sliceMode = std::getenv("VMT_FS_KSIM") != nullptr;
 uint32_t sliceOwner=0;
 std::unordered_map<uint32_t, Slice> windows;
 }
+
+#include "cpu/o3/group.inc"
 
 Addr
 sliceRedirect(CPU *cpu, const DynInstPtr &inst)
@@ -21,21 +23,61 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst)
         return 0;
     const Addr addr = inst->pcState().instAddr();
     // ERET can already report EL0 at retirement. Exclude its kernel PC.
+    if (inGroupIrq && (addr >> 63) &&
+        uint32_t(inst->staticInst->getEMI())==0xd69f03e0) {
+        auto &m=members.at(executing);
+        cpu->setMiscReg(ArmISA::MISCREG_TTBR0_EL1,m.root0,tid);
+        cpu->setMiscReg(ArmISA::MISCREG_TTBR1_EL1,m.root1,tid);
+        inGroupIrq=false;
+        std::cout<<"HW_ERET "<<sliceOwner<<" "<<executing<<" "<<curTick()<<std::endl;
+        // Redirect even if the return PC is unchanged. Discard fetched
+        // instructions translated with the carrier's page tables.
+        return cpu->readMiscRegNoEffect(ArmISA::MISCREG_ELR_EL1,tid);
+    }
+    fatal_if(inGroupIrq && !(addr >> 63),"unmatched group IRQ return");
     if (addr >> 63) return 0;
     const auto op = uint32_t(inst->staticInst->getEMI());
     auto reg = [&](int n) { return cpu->getArchReg(ArmISA::int_reg::x(n),tid); };
     if (op == 0xaa00bbff && reg(0)==0x4b53494d) {
         fatal_if(windows.count(sliceOwner), "duplicate ksim arm");
         windows.emplace(sliceOwner, Slice{reg(1),reg(2),reg(3),reg(4),reg(5),reg(6)});
+        if (groupMode) {
+            members.emplace(sliceOwner,Member{
+                cpu->readMiscRegNoEffect(ArmISA::MISCREG_TTBR0_EL1,0),
+                cpu->readMiscRegNoEffect(ArmISA::MISCREG_TTBR1_EL1,0),
+                reg(7),reg(8),reg(1)});
+            ring.push_back(sliceOwner);
+        }
         return 0;
     }
-    auto i = windows.find(sliceOwner);
+    if (groupMode && op==0xaa00b7ff) {
+        fatal_if(executing || !members.count(sliceOwner),"bad group entry");
+        auto &m=members.at(sliceOwner);
+        if (m.done) return windows.at(sliceOwner).finish;
+        executing=sliceOwner;
+        transferring=true;
+        return m.restore;
+    }
+    if (groupMode && executing && transferring) {
+        if (op==0xaa00b3ff && selected) return changeRoot(cpu,selected);
+        if (op==0xaa00afff && !selected) {
+            transferring=false;
+            return members.at(executing).resume;
+        }
+        return 0;
+    }
+    // Linux may dispatch a task that already ran part of its ROI as a peer.
+    // Its barrier and sigreturn instructions do not belong to that ROI.
+    if (groupMode && !executing) return 0;
+    auto i = windows.find(logical());
     if (i==windows.end())
         return 0;
     auto &s = i->second;
     if (!s.active && addr != s.begin)
         return 0;
     s.active = true;
+    if (groupMode && executing && inst->isLoad())
+        members.at(executing).progress=true;
     const bool marker = op == 0xaa1ffbff;
     if (!marker) {
         ++s.count;
@@ -46,9 +88,14 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst)
         !(s.end && s.end==addr && ++s.seen==s.hits))
         return 0;
     const Addr finish = s.finish;
-    std::cout << "KSIM_RETIRE " << s.index << " " << sliceOwner << " "
+    std::cout << "KSIM_RETIRE " << s.index << " " << logical() << " "
               << s.begin << " " << addr << " " << s.count << " " << s.path
               << " " << s.seen << " " << marker << std::endl;
+    if (groupMode && executing) {
+        members.at(executing).done=true;
+        if (executing!=sliceOwner) return changeRoot(cpu,sliceOwner);
+        executing=0;
+    }
     windows.erase(i);
     return finish;
 }

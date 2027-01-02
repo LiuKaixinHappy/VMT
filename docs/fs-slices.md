@@ -1,5 +1,7 @@
 # 在另一台机器上运行 ARM64 切片的九组 FS 实验
 
+> **组内硬件调度原型**　[复测与适用限制](fs-group.md)。使用 `--hw-group` 启用。下文未带此参数的 VMT 实验保留旧版内核重选路径。
+
 ## 给执行实验的 Agent
 
 使用分支 `experiment/arm64-fs-eevdf-vmt-kcc`。入口为根目录的 **`run-fs.sh`**。`run.sh` 是历史 SE 双槽实验，不会运行 Linux EEVDF 或 KCC。不要混用两种报告。

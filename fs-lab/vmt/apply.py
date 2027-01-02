@@ -33,7 +33,7 @@ def slice_hooks(ed, root):
     o = root / "src/cpu/o3"
     ed.files[o / "ksim.inc"] = (HERE / "ksim.inc").read_text()
     ed.after(o / "commit.cc", "namespace o3\n{\n",
-             "Addr sliceRedirect(CPU *, const DynInstPtr &);\n")
+             "void groupInterrupt(CPU *);\nAddr sliceRedirect(CPU *, const DynInstPtr &);\n")
     ed.before(o / "commit.cc", "                if (drainPending) {\n", """
                 if (FullSystem) {
                     if (auto target = sliceRedirect(cpu, head_inst)) {
@@ -57,8 +57,22 @@ def slice_hooks(ed, root):
 """)
 
 
+def hardware_hooks(ed, root):
+    o=root / "src/cpu/o3"
+    ed.files[o / "group.inc"]=(HERE / "group.inc").read_text()
+    ed.before(o / "commit.cc", "        cpu->processInterrupts(cpu->getInterrupts());\n",
+              "        groupInterrupt(cpu);\n")
+    cache=root / "src/mem/cache/base.cc"
+    ed.after(cache, "namespace gem5\n{\n", "namespace o3 { void groupMiss(Addr, Tick); }\n")
+    ed.after(cache, "        satisfied = access(pkt, blk, lat, writebacks);\n",
+             """        if (!satisfied && pkt->isRead() && name()=="system.l2")
+            o3::groupMiss(pkt->getAddr(),clockEdge(lookupLatency+Cycles(3)));
+""")
+
+
 def gem5(ed, root):
     slice_hooks(ed, root)
+    hardware_hooks(ed, root)
     o = root / "src/cpu/o3"
     for name in ("fs_vmt_table.hh", "fs_vmt.hh", "fs_vmt.cc"):
         if (o / name).exists():
@@ -86,7 +100,11 @@ def gem5(ed, root):
             !cpu->isThreadExiting(tid) && !executingHtmTransaction(tid) &&
             !rob->isEmpty(tid) && !iewStage->hasStoresToWB(tid)) {
             const auto &vmt_head = rob->readHeadInst(tid);
-            if (auto vmt_fault = cpu->fsVmt.check(vmt_head)) {
+            if (auto dest = cpu->fsVmt.exchange(vmt_head)) {
+                set(pc[tid], vmt_head->pcState());
+                pc[tid]->set(dest);
+                squashFromTC(tid);
+            } else if (auto vmt_fault = cpu->fsVmt.check(vmt_head)) {
                 set(pc[tid], vmt_head->pcState());
                 thread[tid]->noSquashFromTC = true;
                 cpu->trap(vmt_fault, tid, nullStaticInstPtr);

@@ -1,5 +1,7 @@
 # 跨进程 VMT · gem5 ARM O3
 
+> **组内硬件调度原型**　[复测与适用限制](docs/fs-group.md)。运行 `./run-fs.sh tests/ksim --roi --hw-group --workers 16 --jobs 9 --only mixed`。下文未带此参数的 VMT 实验保留旧版内核重选路径。
+
 > **当前分支 · Linux FS 切片九组实验**　[另一台机器的执行说明](docs/fs-slices.md)　从仓库根运行 `./run-fs.sh tests/ksim --roi --only mixed --workers 16`。使用自己的目录请看说明里的 ROI 选项。根目录 `run.sh` 是另一套 SE 双槽对照。
 
 > **ARM64 快速切换 · 硬件评审稿**　[打开离线交互页](docs/arm64-context-shadow.html) · [设计与复现说明](hardware/arm64-context/README.md) · [SystemVerilog](hardware/arm64-context/context_shadow.sv) · [早期软件对照](docs/arm64-fast-switch.md)

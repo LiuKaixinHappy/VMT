@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ARM O3 单槽实验 · 三组方案与 VMT 论文核对表</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f5;color:#183943;font:16px/1.65 system-ui,"PingFang SC",sans-serif}main,header>div{width:min(1160px,94%);margin:auto}header{background:#10343d;color:white;padding:28px 0}header p{color:#badbd5}a{color:#096b60}nav{display:flex;gap:22px;flex-wrap:wrap}nav a{color:#a1edce}h1,h2,h3,p{margin:0 0 10px}h1{font-size:clamp(25px,4vw,40px)}section{margin:32px 0}small{color:#38716c}article,.panel{background:white;border:1px solid #d9e4e1;border-radius:12px;padding:18px;margin:14px 0}.panel{overflow:auto;padding:0}table{border-collapse:collapse;width:100%;font-size:14px;min-width:780px}td,th{text-align:left;vertical-align:top;padding:11px 13px;border-bottom:1px solid #e1eae7}th{background:#ddecE7}td:first-child{font-weight:650}td:last-child{color:#125f51}aside{background:#fff2db;padding:14px;border-left:4px solid #c38828}ol{padding-left:23px}li{margin-bottom:9px}code{overflow-wrap:anywhere}b{color:#076451}.flow{background:#e1f2ec;padding:16px;font-weight:600}.note{font-size:14px;color:#47616b}
+@media print{body{background:white;font-size:11px}nav{display:none}header{padding:0;background:white;color:black}header p{color:#333}section{margin:12px 0}#check{break-before:page}table{min-width:0;font-size:10px}td,th{padding:4px 6px}tr,article{break-inside:avoid}.panel{overflow:visible}main,header>div{width:100%}}
+</style>
+<header><div><p>设计评审稿　/　ARM O3　/　Linux 6.12 FS　/　单核 SMT1</p><h1>EEVDF、跨进程 VMT 与 KCC</h1><p>三类方案 · 九个配置 · 固定 16 个独立工作进程。当前代码核对基准为 2100584，本文不包含新版实测结果。</p>
+<nav><a href="#groups">01 对照组</a><a href="#path">02 调度与切换</a><a href="#check">03 论文核对表</a><a href="#verify">04 验收标准</a></nav></div></header>
+<main>
+<section id="groups"><h2>01　最终对照组</h2>
+<div class="panel"><table><thead><tr><th>配置</th><th>Linux 的职责</th><th>硬件改动</th><th>考察的问题</th></tr></thead><tbody>
+<tr><td>B0 · EEVDF</td><td>普通进程独立排队、选择、切换和记账。保留共同观测点。</td><td>关闭 VMT 和 KCC，保留正常 ARM O3。</td><td>相同任务在原有调度路径下需要多少周期？</td></tr>
+<tr><td>V2 / V4 / V8 / V16</td><td>EEVDF 分配服务时间，授权同核可运行进程集合，负责抢占、阻塞、唤醒、退出和公平性。</td><td>按论文实现硬件线程调度器、LLC 缺失通知、RMS、寄存器掩码和流水线重叠，增加跨地址空间支持。</td><td>组内硬件交换能否用其他进程的有效工作覆盖长访存及切换成本？</td></tr>
+<tr><td>K2 / K4 / K8 / K16</td><td>沿用 B0 的任务选择与正常切换流程。</td><td>仅开启 KCC。在 L1D 跟踪 cpu_switch_to 的内核寄存器保存和恢复，命中可提前返回。</td><td>仅缩短内核恢复读延迟可节省多少周期？</td></tr>
+</tbody></table></div>
+<p>V 的 N 是单核获得授权的逻辑上下文上限，包含当前执行者。K 的 N 是最多缓存的内核现场份数。两个 N 不等面积。KCC 每份 104 B，包含 x19–x29、SP 和 LR。VMT 不叠加 KCC。旧 FS-VMT 退出正式矩阵。</p>
+<p class="note">保持现有 2 GHz、32 KiB L1I / L1D、256 KiB L2、512 MiB SimpleMemory、50 ns。当前末级为 L2，在 L2 产生真实缺失通知。原论文的三级缓存与 17 周期通知只作为参考。</p></section>
+<section id="path"><h2>02　两级调度如何协作</h2>
+<article><h3>Linux 决定谁有资格，硬件决定下一条用户指令由谁执行</h3>
+<p>建议首版限制在同一 CPU、同一公平调度组、相同 nice 的自愿注册任务。调度器在运行队列锁下从可运行任务中按 EEVDF 资格和虚拟截止时间选择最多 N 人，给出成员表、世代号、运行预算与撤销条件。已经授权的成员不能再次被普通路径重复派发。其他进程保留外部竞争和抢占权。</p>
+<p>实现上可为组设置一个调度代理，代表已授权成员与外部任务竞争，权重取成员权重之和。每次硬件运行记录各成员占用周期，组总时间只计一次。内核在预算到期、外部抢占或异常时结算成员服务量，恢复资格并轮换成员。组内顺序与逐任务 EEVDF 会有差异，需要验证服务偏差和饥饿上界。这是跨进程扩展设计，论文没有指定 EEVDF。</p></article>
+<article><h3>一次正常的 A → B 硬件交换</h3>
+<div class="flow">末级标签查找未命中 → 通知 O3 → 撤销 A 的触发 Load 和年轻指令 → 保存 A 同时选 B → 恢复 B → B 的就绪指令先执行</div>
+<ol><li>先确认存在已授权、就绪、有预算的替代任务。否则保留 A 继续等待。原访存不取消，返回后按逻辑 ID、世代号与请求序号匹配。</li>
+<li>恢复重命名映射，保留 A 更老指令。硬件在译码后注入保存 Store，按依赖等待正确寄存器值。保存派发期间遍历环形队列，未就绪者移到队尾。</li>
+<li>保存指令派发后注入 B 的恢复 Load。全部恢复指令派发后即可派发 B 的用户指令。依赖未满足的指令等待，独立指令可以乱序发射。RMS 请求实际竞争端口、缓存与队列。</li>
+<li>普通用户访存携带其所属地址空间。旧请求不能借用 B 的页表。换入 B 时绑定 B 的用户翻译上下文和 TLS。A 的读返回只改变其访存就绪状态，不能唤醒 Linux 已阻塞的进程。</li></ol>
+<aside>正常硬件交换不触发 VMT 专用异常，不调用 resched_curr，不走 cpu_switch_to。遇到系统调用、缺页、中断或成员撤销时才进入需要内核处理的路径。</aside></article>
+<article><h3>异常安全是跨进程实现的前置条件</h3>
+<p>例如 Linux 最后派发了 A，硬件此刻正在执行 B。B 触发系统调用时，异常入口必须先冻结组、获取真实逻辑 ID 和精确异常帧，通过每核入口栈和受保护记录切到 B 的内核任务环境。完成 current、内核栈、mm、ASID、TLS、信号及记账同步后，才能进入普通 Linux 处理路径。不能在 A 的栈上按 A 的身份处理 B 的请求。首版按整组退出处理，返回用户态前重新授权。</p>
+<p>成员离开前先撤销授权、处理在途请求并清除敏感状态。首版限制 CPU 迁移，无法安全处理的状态在授权前回退 B0 并计数。跨进程未初始化寄存器必须恢复自身初值或按架构定义初始化，不可读取上一个进程的值。</p></article></section>
+<section id="check"><h2>03　原论文逐项核对表</h2>
+<p class="note">Feliu 等，VMT: Virtualized Multi-Threading for Accelerating Graph Workloads on Commodity Processors，IEEE TC 2022。页码按 PDF 顺序。当前列只核对 FS 分支。目标列均为待实现或待复核要求。</p>
+<div class="panel"><table><thead><tr><th style="width:16%">机制与依据</th><th style="width:27%">论文</th><th style="width:23%">当前 FS</th><th>目标实现与验收</th></tr></thead><tbody>
+<tr><td>01 调度权<br>§2.2、2.4 p3/5</td><td>OS 启用和管理组，硬件自主交换。</td><td>硬件提名，异常入核，EEVDF 重选。</td><td>替换。组内切换不得触发 Linux 重选，组外仍由 EEVDF 管理。</td></tr>
+<tr><td>02 控制寄存器<br>Fig.5 p4</td><td>16 位 Enable、Thread Count、L2P Map。</td><td>模拟参数、注册和当前 TID。</td><td>实现同等语义，单槽映射一个逻辑 ID。跨进程权限元数据单列成本。</td></tr>
+<tr><td>03 线程队列<br>§2.3 p5</td><td>环形 TQ，逻辑 ID 和 Ready，未就绪移至队尾。</td><td>驻留表按最久未运行提名。</td><td>实现硬件出入队与跳过。OS 可运行资格与访存 Ready 分开。</td></tr>
+<tr><td>04 上下文容量<br>§2.5 p6</td><td>默认 16，支持至 32。</td><td>N 限制提示表容量。</td><td>N 限制真正可交换的上下文。主实验只扫 2/4/8/16。</td></tr>
+<tr><td>05 触发<br>§2.2、3 p3/7</td><td>LLC 标签未命中早通知，原模型 14+3 周期。</td><td>等待满 32 周期且到 ROB 头。</td><td>从当前 LLC 发出通知。记录发射、通知与数据返回时刻，取消固定 4096 周期冷却。</td></tr>
+<tr><td>06 部分冲刷<br>Fig.4 p4</td><td>撤销触发 Load 及更年轻指令，旧指令继续。</td><td>精确异常及重放，要求旧 Store 条件满足。</td><td>允许非队首触发，保留更老指令与依赖，不以清空流水线为前提。</td></tr>
+<tr><td>07 RAT 恢复<br>§3 p7</td><td>分支检查点加 ROB 遍历，平均 1.8 周期为论文测量。</td><td>通用异常恢复。</td><td>实现局部恢复并计时。1.8 周期不能作为完整切换成本。</td></tr>
+<tr><td>08 请求保留<br>§2.2 p3</td><td>触发访存继续，完成后可换入。</td><td>已有请求跟踪及等待位。</td><td>复用并增加世代核验，覆盖先返回、撤销和 ID 复用。</td></tr>
+<tr><td>09 RMS<br>§2.3 p4/5</td><td>保留物理区域，示例 1 MiB，每线程 4 KiB，8 位索引，旁路 TLB。</td><td>无，依赖 Linux 现场。</td><td>独立受保护物理区，走现有缓存层次，软件不可直接访问。按 ARM 实际状态核算容量。</td></tr>
+<tr><td>10 寄存器掩码<br>§2.3 p5</td><td>每物理槽 Dirty，每逻辑线程 Written，特殊寄存器始终处理。</td><td>无。</td><td>保存 A 的 Dirty，更新 Written A。恢复 B 的 Written ∪ A 的 Dirty，并满足跨进程隔离。</td></tr>
+<tr><td>11 现场范围<br>§2.1 p3</td><td>整数、浮点、向量和特殊状态。</td><td>Linux 异常及任务上下文。</td><td>覆盖 AArch64 GPR、SP、PC、NZCV、FP/SIMD、FPCR、FPSR、TLS。未支持的扩展显式禁用。</td></tr>
+<tr><td>12 微操作注入<br>Fig.3/4 p3/4</td><td>译码后插入保存 Store 和恢复 Load。</td><td>无专用注入。</td><td>通过 Rename、ROB、IQ、LSQ 真实执行，不以固定扣时替代。</td></tr>
+<tr><td>13 流水线重叠<br>Fig.4 p4</td><td>旧线程执行、保存、恢复、新线程执行可以重叠。</td><td>经过 Linux 异常、调度和返回。</td><td>用时序记录证明新线程独立指令可以在最后一个恢复响应前发射。</td></tr>
+<tr><td>14 推测回滚<br>§2.2 p4</td><td>错误路径交换可撤销。</td><td>队首触发避开此问题。</td><td>回滚 RAT、映射、队列、掩码和未生效保存，防止错误路径污染已提交现场。</td></tr>
+<tr><td>15 OS 管理<br>§2.4 p5/6</td><td>同进程 gang，异常时整组切出，PCB 保留控制状态。</td><td>独立 task，逐请求调度。</td><td>扩展为跨进程授权组。保存队列、映射、掩码与驻留现场，恢复后继续运行。</td></tr>
+<tr><td>16 地址空间<br>§3 p7</td><td>共享虚拟地址空间，交换无需刷新 TLB。</td><td>Linux 切 mm，要求候选 mm 不同。</td><td>新增 TTBR0、ASID、TLS 等绑定。验证同虚拟地址不同物理页及翻译失效。</td></tr>
+<tr><td>17 安全和回收<br>§2.4 p6</td><td>同应用内交换，RMS 受保护并清理。</td><td>无 RMS 生命周期。</td><td>单独验证寄存器、页表、RMS、迟到响应隔离，撤销后才能复用。</td></tr>
+<tr><td>18 实验范围<br>§3、Fig.6 p6/7</td><td>Sniper、四核、单线程或 SMT2、三级缓存、图负载。</td><td>gem5 ARM 单核 SMT1、两级缓存、沙箱切片。</td><td>保留用户指定平台。复现机制，单独标出平台与跨进程扩展，不对标论文加速倍数。</td></tr>
+</tbody></table></div></section>
+<section id="verify"><h2>04　如何判断实现真正对齐</h2><article>
+<ol><li><b>调度权。</b>记录硬件交换、内核调度、组退出、外部抢占和回退原因。统计普通交换引发的专用异常次数，目标为零。一次真实中断可以打断交换。</li>
+<li><b>时间线。</b>记录 LLC 通知、保存与恢复派发、首条新用户指令发射和提交、原请求返回。分别统计 P50/P95、重叠比例、RMS 字节数和命中层级，不能将访存剩余时间直接当作收益。</li>
+<li><b>正确性。</b>覆盖分支误预测、迟到响应、不同进程同地址、B 在 A 之后发起系统调用、缺页、信号、futex、进程退出及额度耗尽。检查 PID、数据、寄存器和账本。</li>
+<li><b>公平性。</b>核对每进程服务时间、最长就绪等待、总预算与实际占用。组内轮换改变分配顺序，必须公开与 B0 的差异。</li>
+<li><b>报告。</b>同一批相同输入和工作量，Speedup = B0 总周期 ÷ 本组总周期。独立报告 Linux 换人、VMT 硬件交换、KCC 恢复读包。三者不可相加。前缀切片不外推到完整任务。</li></ol>
+</article>
+<p class="note">代码核对入口　<a href="../fs-lab/vmt/fs_vmt.cc">触发和请求返回</a> · <a href="../fs-lab/vmt/fs_vmt_table.hh">驻留表</a> · <a href="../fs-lab/vmt/vmt_sched.inc">Linux 仲裁</a> · <a href="../fs-lab/vmt/apply.py">O3 和内核补丁</a> · <a href="../fs-lab/kcc/README.md">KCC</a> · <a href="../core/ARCHITECTURE.md">早期 SE 模型</a></p>
+</section></main></html>
