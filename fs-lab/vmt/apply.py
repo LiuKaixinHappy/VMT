@@ -63,7 +63,14 @@ def hardware_hooks(ed, root):
     ed.files[o / "group.inc"]=(HERE / "group.inc").read_text()
     ed.before(o / "commit.cc", "        cpu->processInterrupts(cpu->getInterrupts());\n",
               "        groupInterrupt(cpu);\n")
+    ed.files[o / "transfer.hh"]=(HERE / "transfer.hh").read_text()
     ed.files[o / "benefit.hh"]=(HERE / "benefit.hh").read_text()
+    arm=root / "src/arch/arm"
+    # In gem5 25.1 both ARM drain() implementations are pure queue probes.
+    ed.before(arm/"mmu.hh","    TranslationGenPtr\n    translateFunctional(Addr start, Addr size, ThreadContext *tc,\n",
+              "    TableWalker *vmtWalker() const { return walker; }\n")
+    ed.before(arm/"table_walker.hh","    TypeTLB modeToType(BaseMMU::Mode mode) const;\n",
+              "    bool vmtBusy() { return drain()==DrainState::Draining; }\n")
     tlb=root / "src/arch/arm/tlb.cc"
     ed.after(tlb, "namespace gem5\n{\n", "namespace o3 { unsigned vmtTlbOwner(); }\n")
     ed.before(tlb, '    DPRINTF(TLBVerbose, "Lookup %#x, asn %#x -> %s vmn 0x%x ss %s "', (HERE/"tlb_hint.inc").read_text())

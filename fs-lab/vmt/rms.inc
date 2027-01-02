@@ -96,13 +96,15 @@ void markDirty(const DynInstPtr &inst,Mask &dirty)
     }
 }
 
+bool packOps=false, weaveOps=false;
+unsigned logicalOps=0;
 class RmsOp final : public StaticInst
 {
-    RegId src[1],dst[1];
+    RegId src[2],dst[2];
   public:
     const Addr image;
     const unsigned index;
-    const bool fast;
+    const bool fast, paired;
     const Addr pa;
     const unsigned bytes;
     Addr next;
@@ -122,11 +124,11 @@ class RmsOp final : public StaticInst
         else fatal_if(memcmp(expected,observed.data(),bytes),
                       "RMS payload mismatch batch=%llu pa=%#x",batch,pa);
     }
-    RmsOp(Addr base,unsigned n,bool load,Addr npc,bool cached,uint64_t value)
+    RmsOp(Addr base,unsigned n,bool load,Addr npc,bool cached,uint64_t value,bool pair)
       : StaticInst(cached?"rms_copy":load?"rms_ld":"rms_st",
                    cached?IntAluOp:load?MemReadOp:MemWriteOp),
-        image(base),index(n),fast(cached),pa(base+offsetOf(n)),
-        bytes(n<VecStart?8:16),next(npc),batch(serial)
+        image(base),index(n),fast(cached),paired(pair),pa(base+offsetOf(n)),
+        bytes(!pair && n<VecStart?8:16),next(npc),batch(serial)
     {
         setRegIdxArrays(reinterpret_cast<RegIdArrayPtr>(&RmsOp::src),
                         reinterpret_cast<RegIdArrayPtr>(&RmsOp::dst));
@@ -135,14 +137,16 @@ class RmsOp final : public StaticInst
             flags[IsInteger]=true;
             memcpy(observed.data(),&value,8);
         } else flags[load?IsLoad:IsStore]=true;
-        auto reg=slotReg(n);
-        if (load) {
-            dst[0]=reg;
-            _numDestRegs=1;
-            ++_numTypedDestRegs[reg.classValue()];
-        } else {
-            src[0]=reg;
-            _numSrcRegs=1;
+        for (unsigned k=0;k<(pair?2U:1U);++k) {
+            auto reg=slotReg(n+k);
+            if (load) {
+                dst[k]=reg;
+                ++_numDestRegs;
+                ++_numTypedDestRegs[reg.classValue()];
+            } else {
+                src[k]=reg;
+                ++_numSrcRegs;
+            }
         }
     }
     std::string generateDisassembly(Addr,const loader::SymbolTable*) const override
@@ -162,7 +166,10 @@ class RmsOp final : public StaticInst
         const std::vector<bool> mask(bytes,true);
         if (isLoad()) return xc->initiateMemRead(pa,bytes,0,mask);
         ArmISA::VecRegContainer data{};
-        if (bytes==8) {
+        if (paired) {
+            uint64_t words[2]={xc->getRegOperand(this,0),xc->getRegOperand(this,1)};
+            memcpy(&data,words,16);
+        } else if (bytes==8) {
             auto word=xc->getRegOperand(this,0);
             memcpy(&data,&word,8);
         } else xc->getRegOperand(this,0,&data);
@@ -173,7 +180,12 @@ class RmsOp final : public StaticInst
     {
         if (isLoad()) {
             memcpy(observed.data(),pkt->getConstPtr<uint8_t>(),bytes);
-            if (bytes==8) xc->setRegOperand(this,0,pkt->getLE<uint64_t>());
+            if (paired) {
+                uint64_t words[2];
+                memcpy(words,observed.data(),16);
+                xc->setRegOperand(this,0,words[0]);
+                xc->setRegOperand(this,1,words[1]);
+            } else if (bytes==8) xc->setRegOperand(this,0,pkt->getLE<uint64_t>());
             else {
                 ArmISA::VecRegContainer value{};
                 memcpy(&value,pkt->getConstPtr<uint8_t>(),16);
@@ -236,18 +248,17 @@ Addr emitRms(CPU *cpu,uint32_t from,uint32_t to,Addr resume,bool full)
     transferSource=from;
     ++serial;
     firstIssue=lastRestore=0;
-    const auto count=stores.count()+loads.count();
-    auto append=[&](Addr base,unsigned i,bool load){
+    logicalOps=stores.count()+loads.count();
+    const auto plan=planTransfer(stores,loads,packOps,weaveOps);
+    const auto count=plan.size();
+    for (const auto &[i,load,pair]:plan) {
+        const Addr base=load?in.base:frames.at(from).base;
         Addr next=stream.size()+1==count?resume:StreamPc+4*(stream.size()+1);
         uint64_t word=0;
         bool hit=benefit.registers && load && i<31 && copies.read(base,i,word);
         copyHits+=hit;
-        stream.push_back(new RmsOp(base,i,load,next,hit,word));
-    };
-    for (unsigned i=0;i<NReg;i++)
-        if (stores[i]) append(frames.at(from).base,i,false);
-    for (unsigned i=0;i<NReg;i++)
-        if (loads[i]) append(in.base,i,true);
+        stream.push_back(new RmsOp(base,i,load,next,hit,word,pair));
+    }
     outstandingOps=count;
     injecting=true;
     transferring=false;

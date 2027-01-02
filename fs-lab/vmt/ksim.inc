@@ -23,6 +23,9 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst,Addr successor)
             if (!--outstandingOps) {
                 std::cout<<"RMS_END "<<serial<<" "<<firstIssue<<" "
                          <<lastRestore<<" "<<curTick()<<std::endl;
+                if ((packOps || weaveOps) && transferSource)
+                    std::cout<<"VMT_TRANSFER "<<serial<<" "<<logicalOps<<" "
+                             <<stream.size()<<std::endl;
                 if (benefit.predict && transferSource)
                     benefit.finish((curTick()-transferStart)/cpu->clockPeriod());
                 if (copyHits)
@@ -30,7 +33,7 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst,Addr successor)
                 if (policy.reuse || policy.pace) {
                     if (reuseHint) std::cout<<"VMT_REUSE "<<serial<<" "<<curTick()<<std::endl;
                     if (transferSource && !members.at(transferSource).done)
-                        policy.complete(transferSource,executing,stream.size(),
+                        policy.complete(transferSource,executing,logicalOps,
                                         uint64_t(cpu->curCycle()),reuseHint);
                     else policy.clear();
                 }

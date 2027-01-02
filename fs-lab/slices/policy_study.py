@@ -10,12 +10,15 @@ NAMES={'round':'原轮转','pace':'间隔限制','reuse':'优先复用','hybrid'
 
 EXTRA={'predict':'等待预测','tlb':'DTLB 保留','regs':'寄存器复用','combined':'三项全开'}
 CONTROL={'inactive':'禁止访存换出','bounded':'成本封顶'}
+TRANSFER={'pair':'双寄存器访存','weave':'交错注入','woven':'双寄存器＋交错'}
+NAMES.update(TRANSFER)
 NAMES.update(EXTRA)
 NAMES.update(CONTROL)
 
 
-def experiments(research=False,control=False):
+def experiments(research=False,control=False,transfer=False):
     policies=('hybrid',*EXTRA) if research else ('round','pace','reuse','hybrid')
+    if transfer:policies=('hybrid',*TRANSFER)
     if control:policies=('inactive','predict','bounded')
     return [('B0','round')]+[(v,p) for v in ('V8','V16') for p in policies]
 
@@ -43,12 +46,12 @@ def counters(log, policy):
                 completed[seq]=(src,dst,stores+loads,end)
                 durations.append((end-start)/500)
         elif event=='VMT_REUSE':
-            if (policy not in ('reuse','hybrid',*EXTRA,'bounded') or seq in reused or seq not in completed or
+            if (policy not in ('reuse','hybrid',*EXTRA,'bounded',*TRANSFER) or seq in reused or seq not in completed or
                 completed[seq][3]!=int(values[0])):
                 raise ValueError(line)
             reused.add(seq)
         elif event=='VMT_HELD':
-            if policy not in ('pace','hybrid',*EXTRA,'bounded') or seq in held or seq not in completed:
+            if policy not in ('pace','hybrid',*EXTRA,'bounded',*TRANSFER) or seq in held or seq not in completed:
                 raise ValueError(line)
             _,_,ops,end=completed[seq]
             if ops<32 or not 0<=int(values[0])-end<512*500:
@@ -123,6 +126,59 @@ def diagnostics(log,policy):
                 tlbTouches=touches,copyHits=hits,remainingSum=remaining/500)
 
 
+def transfer_stats(log,policy):
+    starts={}
+    totals={}
+    ops={}
+    latency=[]
+    tail=[]
+    publish={}
+    slow=[]
+    for line in log.splitlines():
+        if not line.startswith(('RMS_BEGIN ','RMS_END ','RMS_ABORT ','RMS_PUBLISH ','VMT_TRANSFER ')):
+            continue
+        event,s,*data=line.split()
+        seq=int(s)
+        if event=='RMS_BEGIN':
+            starts[seq]=tuple(map(int,data))
+        elif event=='RMS_PUBLISH':
+            publish[seq]=int(data[0])
+        elif event=='RMS_ABORT':
+            del starts[seq]
+        elif event=='RMS_END':
+            src,_,saved,loaded,start=starts.pop(seq)
+            if not src:
+                continue
+            _,restored,end=map(int,data)
+            totals[seq]=saved+loaded
+            latency.append((end-start)/500)
+            tail.append((end-restored)/500)
+            if latency[-1]>=100:
+                commit=publish.get(seq,start)
+                if not start<=commit<=end:
+                    raise ValueError(line)
+                slow.append(((commit-start)/500,(end-commit)/500))
+        else:
+            logical,issued=map(int,data)
+            if (policy not in TRANSFER or seq in ops or totals.get(seq)!=logical
+                    or not 0<=logical-issued<=min(30,logical//2)
+                    or (policy=='weave' and logical!=issued)):
+                raise ValueError(line)
+            ops[seq]=issued
+    if policy not in TRANSFER:
+        ops=totals
+    if ops.keys()!=totals.keys():
+        raise ValueError('missing transfer evidence')
+    def p95(values):
+        return sorted(values)[(95*len(values)-1)//100] if values else 0
+    return dict(slowStreams=len(slow),
+                slowPre=sum(x for x,_ in slow)/len(slow) if slow else 0,
+                slowPost=sum(x for _,x in slow)/len(slow) if slow else 0,
+                logical=sum(totals.values()),physicalOps=sum(ops.values()),
+                rmsP95=p95(latency),postRestoreMedian=median(tail or [0]),
+                rmsMean=sum(latency)/len(latency) if latency else 0)
+
+
 def save_csv(path,rows):
     with path.open('w',encoding='utf-8-sig',newline='') as f:
         w=csv.DictWriter(f,fieldnames=list(rows[0]),lineterminator='\n')
@@ -142,7 +198,7 @@ def evaluate(out,meta,measured):
     rows=[]
     details=[]
     for key,item in meta['cases'].items():
-        for v,policy in experiments(research,control):
+        for v,policy in experiments(research,control,meta.get('transfer')):
             path=out/key/(v+'-'+policy)
             if 'dialogue' in item['jobs'][0] and (path/'input.sha256').read_text().strip()!=item['initrd']:
                 raise ValueError('input mismatch')
@@ -159,6 +215,10 @@ def evaluate(out,meta,measured):
             if policy=='inactive' and row['hwMisses']:
                 raise ValueError('disabled hardware exchange triggered')
             if research:row.update(diagnostics(log,policy))
+            if meta.get('transfer'):
+                row.update(transfer_stats(log,policy))
+                if row['logical']!=row['rmsStores']+row['rmsLoads']:
+                    raise ValueError('register count mismatch')
             rows.append(row)
             details.extend(dict(name=key,variant=v,policy=policy,**p) for p in proc)
     save_csv(out/'results.csv',rows)
@@ -212,7 +272,29 @@ footer{margin:28px 0 60px}.note{background:#e3f3ef;padding:14px;border-left:3px 
             html+='<tr>'+''.join('<td>'+v+'</td>' for v in fields)+'</tr>'
         html+='</table></section>'
         html+='<p>加速比为参照周期除以本行周期。间隔拦截窗口指发生过至少一次抑制的交接后窗口，未保证当时一定有可选同伴。复用交接只统计已提交的优先交接。</p>'
-        if meta.get('research'):
+        if meta.get('transfer'):
+            html+='<h2>一次寄存器交接用了多久</h2><section><table><tr>'
+            html+=''.join('<th>'+x+'</th>' for x in ['组别','寄存器数/次','内部操作/次','均值','P50','P95','恢复后等待 P50','交接累计周期','早于读返回'])+'</tr>'
+            for r in batch[1:]:
+                n=r['rmsStreams']
+                fields=[r['variant']+' · '+NAMES[r['policy']]]
+                fields+=[f"{r[k]/n:.2f}" if n else '—' for k in ('logical','physicalOps')]
+                fields+=[f"{r[k]:,.2f}" if n else '—' for k in
+                         ('rmsMean','rmsMedian','rmsP95','postRestoreMedian','rmsCycles')]
+                fields.append(f"{r['hwBeforeReturn']:,} / {r['hwMisses']:,}")
+                html+='<tr>'+''.join('<td>'+v+'</td>' for v in fields)+'</tr>'
+            html+='</table></section>'
+            html+='<p>寄存器数是每次保存与恢复的寄存器总数。内部操作指进入 O3 的保存和恢复指令，一次成对读写算一条。只统计已提交的跨进程操作流，排除撤销和 Linux 重入。时间从内部操作流启动到最后一条提交，以核周期计。P50 为中位数，P95 为第 95 百分位。恢复后等待是最后一次恢复响应到整批提交的间隔。</p>'
+            html+='<p>最后一列为原读返回前完成页表交接的次数除以访存触发次数。页表交接可以早于寄存器恢复。以上时间不包含触发前等待和交接后取指至首次有效提交的完整延迟。累计值可与其他执行重叠，不能直接从总周期中扣除。硬件交接还包含归还，Linux 换人独立统计。</p>'
+            html+='<h2>超过或等于 100 周期的交接</h2><section><table><tr><th>组别</th><th>次数</th><th>占比</th><th>发布前均值</th><th>发布后均值</th></tr>'
+            for r in batch[1:]:
+                n=r['slowStreams']
+                part=f"{n/r['rmsStreams']:.2%}" if r['rmsStreams'] else '—'
+                fields=[r['variant']+' · '+NAMES[r['policy']],str(n),part]
+                fields+=[f"{r[k]:.1f}" if n else '—' for k in ('slowPre','slowPost')]
+                html+='<tr>'+''.join('<td>'+v+'</td>' for v in fields)+'</tr>'
+            html+='</table></section><p>100 周期只用于事后统计。推测交接可在旧指令完成提交前开始，发布点为最后一条保留的旧指令提交并确认切换的时刻。普通交接的发布前耗时记为零。两列均按长尾样本平均，单位为周期。发布前可与内部操作重叠，发布后包括未完成的访存和提交等待。</p>'
+        elif meta.get('research'):
             html+='<h2>新机制实际做了什么</h2><section><table><tr>'
             html+=''.join('<th>'+x+'</th>' for x in ['组别','候选','拒绝','收到反馈','判定一致','误差中位数','刷新项次','副本命中','恢复操作','交接周期中位数','访存触发','剩余周期总和'])+'</tr>'
             for r in batch[1:]:
@@ -229,7 +311,10 @@ footer{margin:28px 0 60px}.note{background:#e3f3ef;padding:14px;border-left:3px 
 <p>保留原版 L2 未命中通知、就绪资格、EEVDF 额度及回滚。完成一次至少 32 个内部保存与恢复操作的交接后，间隔限制让当前进程先运行 512 周期再考虑下一次访存换出。优先复用尝试选取刚换出的进程，最多连续七次，随后按轮转队列选人。组合同时开启两项。小现场不启用这些提示。</p>
 <p class="note">间隔限制不阻挡中断、Linux 调度、完成归还或额度到期归还。调度提示按零额外选择延迟建模，未进行电路综合。总周期包含内核和等待。DTLB 和 L2 计数覆盖完整窗口，不能据此单独做因果归因。</p>
 <h2>复测</h2>'''
-    if meta.get('control'):
+    if meta.get('transfer'):
+        html+='''<p>组合为 Hybrid 对照，V8 与 V16 各自维持 8 与 16 个虚拟上下文，共用一个执行槽。四组使用同一调度器。ARM 页表遍历有排队或在途请求时，暂缓提名访存换出。32 个操作的判据始终按未合并的寄存器数计算。双寄存器访存只合并 X0 至 X29 中对齐且相邻、同时需要读或写的两个寄存器。每个 16 字节请求占一个访存操作，仍经过 LSQ、缓存和提交。交错方案按两个槽位为一组安排先保存后恢复，具体发射顺序由 O3 决定。最后一组同时开启两项。</p>
+<p>这要求整数数据通路可以在一次操作中读出两个源或写入两个目的寄存器。仿真保留重命名和真实访存，未新增寄存器端口冲突、打包电路时延或功耗模型。无额外寄存器副本、预测表或负载专用参数。B0 与自身对比为 1。DTLB 和 L2 列为整个窗口的未命中次数。</p>'''
+    elif meta.get('control'):
         html+='''<p>V8、V16 分别允许 8、16 个虚拟上下文。禁用访存换出保留 VMT 注册、额度与内核路径，在访存调度入口直接返回。等待预测基于 Hybrid，用历史总延迟减去已等时间，和预计交接成本比较。成本封顶只把成本中历史交接耗时一项限制在 40 周期以内，避免少数昂贵的冷启动让预测器一直拒绝交接。三项均与同容量禁用访存换出比较，B0 仅作自身对照。</p>'''
     elif meta.get('research'):
         html+='''<p>组合即 Hybrid，是本次同容量对照。V8 和 V16 分别提供 8 和 16 个虚拟上下文，共用一个硬件执行槽。B0 只运行 Linux EEVDF，表中自身比值为 1。</p>

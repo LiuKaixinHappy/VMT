@@ -1,5 +1,5 @@
 import unittest
-from policy_study import counters, diagnostics, experiments
+from policy_study import counters, diagnostics, experiments, transfer_stats
 
 SAMPLE="""RMS_BEGIN 1 15 16 8 24 1000
 RMS_END 1 0 9000 10000
@@ -10,6 +10,16 @@ VMT_REUSE 2 311000"""
 
 
 class Policy(unittest.TestCase):
+    def test_transfer(self):
+        log=SAMPLE+'\nVMT_TRANSFER 1 32 24\nVMT_TRANSFER 2 34 22'
+        r=transfer_stats(log,'pair')
+        self.assertEqual((r['logical'],r['physicalOps'],r['rmsP95']),(66,46,22))
+        with self.assertRaises(ValueError):
+            transfer_stats(log,'weave')
+        with self.assertRaises(ValueError):
+            transfer_stats(SAMPLE,'pair')
+        self.assertEqual(len(set(experiments(transfer=True))),9)
+
     def test_matrix(self):
         self.assertEqual(len(experiments(control=True)),7)
         self.assertEqual(len(experiments()),9)

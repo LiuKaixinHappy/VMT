@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include <cstdlib>
+#include "cpu/o3/transfer.hh"
 #include "cpu/o3/benefit.hh"
 #include <string>
 #include "cpu/o3/switch_policy.hh"
@@ -15,6 +16,8 @@
 #include "cpu/o3/fs_vmt.hh"
 
 #include "arch/arm/faults.hh"
+#include "arch/arm/mmu.hh"
+#include "arch/arm/table_walker.hh"
 #include "arch/arm/regs/int.hh"
 #include "arch/arm/utility.hh"
 #include "base/logging.hh"
@@ -69,12 +72,14 @@ FsVmt::FsVmt(CPU *c, const BaseO3CPUParams &p) :
 {
     if (auto mode=std::getenv("VMT_FS_POLICY"); mode && enabled() && rmsMode) {
         const std::string name(mode);
+        packOps=name=="pair" || name=="woven";
+        weaveOps=name=="weave" || name=="woven";
         benefit.inactive=name=="inactive";
         benefit.bounded=name=="bounded";
         benefit.predict=benefit.bounded || name=="predict" || name=="combined";
         benefit.translation=name=="tlb" || name=="combined";
         benefit.registers=name=="regs" || name=="combined";
-        const bool hybrid=benefit.inactive || name=="hybrid" || benefit.predict ||
+        const bool hybrid=packOps || weaveOps || benefit.inactive || name=="hybrid" || benefit.predict ||
                           benefit.translation || benefit.registers;
         policy.pace=(name=="pace" || hybrid);
         policy.reuse=(name=="reuse" || hybrid);

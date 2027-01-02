@@ -122,6 +122,12 @@ Addr groupCheck(CPU *cpu,const DynInstPtr &inst,FsVmtTable &table,
         }
         return 0;
     }
+    // Do not nominate a different TTBR while ARM translation work is
+    // queued. This is a scheduling veto, never a forced flush or a retry.
+    static const bool guard=std::getenv("VMT_FS_WALK_GUARD")!=nullptr;
+    if ((guard || packOps || weaveOps) &&
+        static_cast<ArmISA::MMU*>(cpu->tcBase(0)->getMMUPtr())->vmtWalker()->vmtBusy())
+        return 0;
     // A bypass leaves the round-robin cursor untouched. Apply every normal
     // eligibility check even to the last issuer. One regular pick per burst.
     auto preferred=policy.preferred(executing);
