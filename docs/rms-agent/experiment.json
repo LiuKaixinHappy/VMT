@@ -1,0 +1,610 @@
+{
+  "planned": 1,
+  "workers": 16,
+  "image": "vmt-runtime:python3.12.13-arm64-57cd7c3a7a27",
+  "argv": [
+    "results/agent500",
+    "--roi",
+    "--rms",
+    "--dialogue",
+    "--workers",
+    "16",
+    "--jobs",
+    "9"
+  ],
+  "cases": {
+    "S001": {
+      "label": "pytest + tool IPC",
+      "jobs": [
+        {
+          "label": "sympy__sympy-12489.elf",
+          "sha256": "374f20c08bd162ee360695b2219fd40a2503aa79eba0eaa55fc1736f9c7906ea",
+          "ksim": {
+            "window": [
+              281472946472308,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 1203610665390910021,
+          "dialogue": {
+            "sha256": "29d97463d8fcf016aab3045d8d666131064a1c1d206921b5f38aad45db7dd4af",
+            "calls": 16,
+            "payload": 12357,
+            "indices": [
+              384,
+              386,
+              388,
+              390,
+              392,
+              394,
+              396,
+              398,
+              400,
+              402,
+              404,
+              406,
+              408,
+              410,
+              412,
+              414
+            ]
+          }
+        },
+        {
+          "label": "sympy__sympy-19783.elf",
+          "sha256": "5b848b4706deafc21133ef6e0773babf65dab9668e0888f6b7346d3ea8b8c1f9",
+          "ksim": {
+            "window": [
+              281473545602420,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 17026806467538115445,
+          "dialogue": {
+            "sha256": "241d123c7ded08e0b66d33b4c8f91b42de3722963956f60c5f657c2eee03b6e7",
+            "calls": 6,
+            "payload": 2255,
+            "indices": [
+              326,
+              328,
+              330,
+              332,
+              334,
+              336
+            ]
+          }
+        },
+        {
+          "label": "pydata__xarray-7393.elf",
+          "sha256": "4418db4f51f68422496015a12e9ca9436e8527b0e9c605e291160b7f5db70451",
+          "ksim": {
+            "window": [
+              281472928580980,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 17876111195489863649,
+          "dialogue": {
+            "sha256": "77657140d575eeaa9a4e7a5b7a4b1f39d586f82ca371e8ae562d758aaa96bd8b",
+            "calls": 16,
+            "payload": 13745,
+            "indices": [
+              264,
+              266,
+              268,
+              270,
+              272,
+              274,
+              276,
+              278,
+              280,
+              282,
+              284,
+              286,
+              288,
+              290,
+              292,
+              294
+            ]
+          }
+        },
+        {
+          "label": "astropy__astropy-14369.elf",
+          "sha256": "2509cf6763729c5fcc11b5d27024b2910f7b1d5b72ee9805a5805cee9eb394c0",
+          "ksim": {
+            "window": [
+              281472905184628,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 13922418762294359645,
+          "dialogue": {
+            "sha256": "7ec5d07936cd6f9efb9dbbee662d272d62ff04a6558d9333010ea07cc051cfe2",
+            "calls": 6,
+            "payload": 25874,
+            "indices": [
+              264,
+              266,
+              268,
+              270,
+              272,
+              274
+            ]
+          }
+        },
+        {
+          "label": "pytest-dev__pytest-5631.elf",
+          "sha256": "25d5fdb12b39c7840cc4924b62b75dc5502d6f178e1d71b11a46a3afc5a4d223",
+          "ksim": {
+            "window": [
+              281472791741812,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 7984400250080217257,
+          "dialogue": {
+            "sha256": "9bd0a48522f258a5bd2f01c5a6524129a9e99d3c3feef63fd0da1a35804aed1e",
+            "calls": 16,
+            "payload": 11486,
+            "indices": [
+              34,
+              36,
+              38,
+              40,
+              42,
+              44,
+              46,
+              48,
+              50,
+              52,
+              54,
+              56,
+              58,
+              60,
+              62,
+              64
+            ]
+          }
+        },
+        {
+          "label": "sympy__sympy-16792.elf",
+          "sha256": "58b66db6a77f7de9e308c98d6daceb98184e240281bf1b0d2c4d73fd36c0697a",
+          "ksim": {
+            "window": [
+              281473327564148,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 2018459254704589009,
+          "dialogue": {
+            "sha256": "7d32975de45378dc46a88d278c8b681cf26e4f8d63c27f63395c79f003fb09eb",
+            "calls": 9,
+            "payload": 3403,
+            "indices": [
+              222,
+              224,
+              226,
+              228,
+              230,
+              232,
+              234,
+              236,
+              238
+            ]
+          }
+        },
+        {
+          "label": "sympy__sympy-19495.elf",
+          "sha256": "5a637d2210bafba6965f15b41863ee616d4c7bc8190f855baa286d6814dd6830",
+          "ksim": {
+            "window": [
+              281473100088692,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 16179011003836808549,
+          "dialogue": {
+            "sha256": "fc1fd1f66ca2132e7bf507e90f206bc5f126f545080917cd9ae12411c20922d4",
+            "calls": 16,
+            "payload": 13868,
+            "indices": [
+              94,
+              96,
+              98,
+              100,
+              102,
+              104,
+              106,
+              108,
+              110,
+              112,
+              114,
+              116,
+              118,
+              120,
+              122,
+              124
+            ]
+          }
+        },
+        {
+          "label": "pydata__xarray-4687.elf",
+          "sha256": "148897a0218b6b140f867727097c57faf11700fd430f0d7a92d4993509256d59",
+          "ksim": {
+            "window": [
+              281473350632820,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 5969062720328021849,
+          "dialogue": {
+            "sha256": "b8a78e9ff9e15a044eb1b623eb8cb7a9d9686619247bb8f4d2deb79334d7a597",
+            "calls": 6,
+            "payload": 4649,
+            "indices": [
+              208,
+              210,
+              212,
+              214,
+              216,
+              218
+            ]
+          }
+        },
+        {
+          "label": "pydata__xarray-6938.elf",
+          "sha256": "c0d25a4792e04762a235bf054fc6a37d2e9faa896364ab2225dffd082db83826",
+          "ksim": {
+            "window": [
+              281473546978676,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 4781713820641867565,
+          "dialogue": {
+            "sha256": "2c4de10e825c60ad1187b579c6d64d8997999013ba3bee5e36f3be54193c3025",
+            "calls": 16,
+            "payload": 9453,
+            "indices": [
+              182,
+              184,
+              186,
+              188,
+              190,
+              192,
+              194,
+              196,
+              198,
+              200,
+              202,
+              204,
+              206,
+              208,
+              210,
+              212
+            ]
+          }
+        },
+        {
+          "label": "matplotlib__matplotlib-20488.elf",
+          "sha256": "115578f014ce9c820353d9481358b65b0e48d5f0464b034d1466a22aece1b226",
+          "ksim": {
+            "window": [
+              281473415906676,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 11754630085980820893,
+          "dialogue": {
+            "sha256": "c1cf460a1dbbc38667397afd5e04d0ab60e67d26b0b8a2b4f7dfdcd5260da6cc",
+            "calls": 16,
+            "payload": 30373,
+            "indices": [
+              104,
+              106,
+              108,
+              110,
+              112,
+              114,
+              116,
+              118,
+              120,
+              122,
+              124,
+              126,
+              128,
+              130,
+              132,
+              134
+            ]
+          }
+        },
+        {
+          "label": "pydata__xarray-6744.elf",
+          "sha256": "adafd93264ee08e9d155ab07b30f59c775e934265c3fa593b519d505b86d1148",
+          "ksim": {
+            "window": [
+              281472745014644,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 13890742969954916493,
+          "dialogue": {
+            "sha256": "af6abfa5f4870c34cdd18453906a5356d36d15c8913d6b24eb798d906064da41",
+            "calls": 6,
+            "payload": 14538,
+            "indices": [
+              190,
+              192,
+              194,
+              196,
+              198,
+              200
+            ]
+          }
+        },
+        {
+          "label": "sphinx-doc__sphinx-7590.elf",
+          "sha256": "eb051bf6e4f9bfca5d9eaaafeae437a48462545502fce07e5b1d7c1ecf6f457c",
+          "ksim": {
+            "window": [
+              281472778503540,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 1952171675092952461,
+          "dialogue": {
+            "sha256": "ba8b7af586ce17c552b595cdd2447e714204e294716f903009202c51c8b088b3",
+            "calls": 16,
+            "payload": 38806,
+            "indices": [
+              142,
+              144,
+              146,
+              148,
+              150,
+              152,
+              154,
+              156,
+              158,
+              160,
+              162,
+              164,
+              166,
+              168,
+              170,
+              172
+            ]
+          }
+        },
+        {
+          "label": "sphinx-doc__sphinx-9461.elf",
+          "sha256": "e79d8d82cd580a719463f3f31ad49632e5dd140de3530bf03a68aac2eef43c20",
+          "ksim": {
+            "window": [
+              281473287521652,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 17549122640174784961,
+          "dialogue": {
+            "sha256": "1a1d3aafb68708c5573313e15f2ca5828c31a670899b1cf30e11de2a4690e337",
+            "calls": 5,
+            "payload": 18402,
+            "indices": [
+              184,
+              188,
+              190,
+              192,
+              194
+            ]
+          }
+        },
+        {
+          "label": "pytest-dev__pytest-10356.elf",
+          "sha256": "76ceaacc7c1e2b89ce78b6e830fdd9b823eab57a26c6d8bc91afe279cf6418df",
+          "ksim": {
+            "window": [
+              281473167000948,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 3613289528151501233,
+          "dialogue": {
+            "sha256": "3a4c17a55dc5cdc0aaa406fbc0fb84d576442a92e87e0d1fa2b3bfb3b726e278",
+            "calls": 16,
+            "payload": 14810,
+            "indices": [
+              142,
+              144,
+              146,
+              148,
+              150,
+              152,
+              154,
+              156,
+              158,
+              160,
+              162,
+              164,
+              166,
+              168,
+              170,
+              172
+            ]
+          }
+        },
+        {
+          "label": "scikit-learn__scikit-learn-25973.elf",
+          "sha256": "12d1138d460ada48d937e5a8999e6a6e3cc95b15fc4aa18732c9ab333c083b9e",
+          "ksim": {
+            "window": [
+              281473442055540,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 1159462889409517541,
+          "dialogue": {
+            "sha256": "ed3322ef3057987b01b2e554b96fd175282ae4b557bb5b6773355516b932657a",
+            "calls": 3,
+            "payload": 11454,
+            "indices": [
+              178,
+              180,
+              182
+            ]
+          }
+        },
+        {
+          "label": "sympy__sympy-13974.elf",
+          "sha256": "c3768cf8fafaeadc1be46d3ef1aacc7fb582e1eac55463a97309d08de63ad245",
+          "ksim": {
+            "window": [
+              281473678968180,
+              500000,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "entry_word": 3596551104,
+            "start_at_entry": true
+          },
+          "expected_insts": 500000,
+          "expected_path": 4827059370005858065,
+          "dialogue": {
+            "sha256": "4c401b8e02c364437b93ad0279884888c66c8a8025c6f4f027053cec0438eb48",
+            "calls": 14,
+            "payload": 11112,
+            "indices": [
+              156,
+              158,
+              160,
+              162,
+              164,
+              166,
+              168,
+              170,
+              172,
+              174,
+              176,
+              178,
+              180,
+              182
+            ]
+          }
+        }
+      ],
+      "initrd": "39bd743abba2ce5513f353d1c9d74e9b482e89fb91096701b34d55fc370c72d8"
+    }
+  },
+  "runtime": "37ca07b55da2c0843d6670bb0693d21159236e0c6b74526f531abaeeaab51bfd  boot.arm64\n8225e8a73c7a938e43567b0d13a06e989bf2ffc80a1b45ea459050aa129276dc  gem5.opt.gz\n325f1d0000d54af92f811bc79e42d60f0d7bf725b22875185aa2d1e6a997c93b  vmlinux.gz\n685fc4c936dd24e1d93dfbbec6774e749dc5ec63c76bfdbfa2ca16bd6d820ff0  slice-init\ndb5e8a3f1f20eebce7a6bed41405ea30ce8dfa3f4011108516df12c8f2b82998  tool-init\n",
+  "rms": true,
+  "hw_group": true,
+  "registers_omitted": true
+}

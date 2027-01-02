@@ -1,5 +1,7 @@
 # 跨进程 VMT · gem5 ARM O3
 
+[统一负载对照实验 · SWE-bench 计算与工具进程通信](docs/fs-agent.md) · [九组实测报告](docs/rms-agent/report.html)
+
 > **新版跨进程硬件调度**　[物理 RMS、非队首切换、回滚和 EEVDF 记账](docs/fs-rms.md) · [SWE-bench 16 条切片](swe16/README.md)。运行 `./run-fs.sh tests/ksim --roi --rms --only chase --only mixed --workers 16 --jobs 9`。
 
 > **组内硬件调度原型**　[两批九组实测报告](docs/fs-group-results/report.html) · [复测与适用限制](docs/fs-group.md)。运行 `./run-fs.sh tests/ksim --roi --hw-group --workers 16 --jobs 9 --only mixed`。下文未带此参数的 VMT 实验保留旧版内核重选路径。

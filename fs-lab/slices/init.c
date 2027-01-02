@@ -11,12 +11,18 @@ struct spec {
 static struct spec cfg;
 static struct detail {
     U pid, start, first, voluntary, involuntary;
+#ifdef TOOL_DIALOGUE
+    U calls, payload;
+#endif
 } *details;
 static int slot, phase;
 static U stack_top, saved_tls;
 static struct rusage before_run;
 static unsigned char alt[65536] __attribute__((aligned(16)));
 
+#ifdef TOOL_DIALOGUE
+#include "dialogue.h"
+#endif
 extern void finished(void);
 asm(".text\n.balign 4\nfinished:\n brk #0x412\n b finished\n");
 
@@ -46,12 +52,19 @@ static void trap(int sig, siginfo_t *si, void *ctx)
         r->start=m->pc;
         m->pc=cfg.resume ? cfg.resume : m->pc+4;
     } else if (sig==SIGTRAP && phase==2 && m->pc==(U)finished) {
+#ifdef TOOL_DIALOGUE
+        exchange(0);
+#endif
         struct rusage end;
         CHECK(getrusage(RUSAGE_SELF,&end));
         r->voluntary=end.ru_nvcsw-before_run.ru_nvcsw;
         r->involuntary=end.ru_nivcsw-before_run.ru_nivcsw;
         increment(&ctl->completed);
         until(&ctl->finish,1);
+#ifdef TOOL_DIALOGUE
+        int status;
+        REQUIRE(waitpid(helper,&status,0)==helper && WIFEXITED(status) && !WEXITSTATUS(status));
+#endif
         _exit(0);
     } else {
         dprintf(2,"SLICE_FAULT worker=%d signal=%d pc=%llx address=%p\n",
@@ -85,6 +98,9 @@ static void launch(int id)
 {
     is_child=1;
     slot=id;
+#ifdef TOOL_DIALOGUE
+    setup_dialogue();
+#endif
     group=access("/group",F_OK)==0;
     char file[32];
     snprintf(file,sizeof file,"/job%d",id);
@@ -164,6 +180,9 @@ int main(int argc,char **argv)
         children[i]=0;
         REQUIRE(WIFEXITED(status) && WEXITSTATUS(status)==0);
         struct detail r=details[i];
+#ifdef TOOL_DIALOGUE
+        printf("TOOL_DONE %d %lu %lu\n",i,r.calls,r.payload);
+#endif
         printf("SLICE_TASK %d %lu %lu %lu %lu %lu\n",i,r.pid,r.start,r.first,
                r.voluntary,r.involuntary);
     }

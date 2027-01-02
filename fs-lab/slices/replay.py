@@ -35,11 +35,34 @@ def manifest(root,n,insts=None,end_pc=None,end_hits=None,start=False):
             require(Path(row['cwd'])==root, 'FS snapshot replay requires default cwd')
     return plan
 
+def attach_dialogue(root,batch):
+    items=json.loads((root/'dialogue.json').read_text())
+    require(len(items)==len(batch) and set(items)=={Path(r['elf']).name for r in batch},
+            'need exactly one dialogue per distinct task')
+    for r in batch:
+        name=Path(r['elf']).name
+        spec=items[name]
+        raw=(root/(name+'.ipc')).read_bytes()
+        require('expected_path' in r and 0<len(raw)<=2*1024**2 and
+                hashlib.sha256(raw).hexdigest()==spec['sha256'],'invalid dialogue for '+name)
+        off=calls=0
+        while off<len(raw):
+            require(off+8<=len(raw),'short IPC header')
+            a,b=struct.unpack_from('<II',raw,off)
+            off+=8+a+b
+            calls+=1
+            require(0<min(a,b) and max(a,b)<=65536 and off<=len(raw),'invalid IPC length')
+        require(calls==spec['calls']==len(spec['indices']) and len(raw)-8*calls==spec['payload'],
+                'invalid IPC totals')
+        r['dialogue']=spec
+        r['ipc']=raw
+
 def archive(batch,group=False):
     files,ids={},{}
     if group: files["group"]=b"1"
     memory=0
     for i,row in enumerate(batch):
+        if 'ipc' in row: files['ipc'+str(i)]=row['ipc']
         src=Path(row['elf'])
         require(not row['args'] and 'stdin' not in row and 'expected_stdout' not in row,
                 "FS snapshots do not support args, stdin or stdout validation")
@@ -68,7 +91,8 @@ def archive(batch,group=False):
         fields=cfg['window']+[int(cfg['start_at_entry']),mask]+regs+[len(segments),ids[src]]+sum(segments,[])
         files['job'+str(i)]=struct.pack('<'+'Q'*len(fields),*fields)
     require(sum(map(len,files.values())) < 128*1024**2,'initrd too large for 512 MiB FS')
-    return pack((FS/'runtime/slice-init').read_bytes(),extra=files)
+    program='tool-init' if 'ipc' in batch[0] else 'slice-init'
+    return pack((FS/'runtime'/program).read_bytes(),extra=files)
 
 
 def hardware_events(log,pids,variant):
@@ -193,9 +217,18 @@ def measured(folder,variant,jobs):
                 f'{folder}: ROI mismatch for {job["label"]}, worker {idx}: {task} {ret}')
         info.append(dict(worker=idx,elf=job['label'],pid=pid,start=hex(start),first=hex(pc),
                          last=hex(last),insts=count,path=hex(path),voluntary=nv,involuntary=ni))
+    if 'dialogue' in jobs[0]:
+        for idx,calls,payload in records(terminal,'TOOL_DONE',3):
+            spec=jobs[idx]['dialogue']
+            require((calls,payload)==(spec['calls'],spec['payload']),'incomplete dialogue')
+            info[idx].update(calls=calls,payload=payload,dialogueSha256=spec['sha256'])
+    else:
+        require('TOOL_DONE' not in terminal,'unexpected dialogue')
     ctxt=re.findall(r'^SLICE_DONE (\d+)$',terminal,re.M)
     require(len(ctxt)==1,'missing guest completion')
     signature=[[r[k] for k in ('worker','start','first','last','insts','path')] for r in info]
+    if 'dialogue' in jobs[0]:
+        signature.extend([[r['calls'],r['payload'],r['dialogueSha256']] for r in info])
     obs=dict(name='slice',workers=n,units=sum(x['insts'] for x in info),
              checksum=hashlib.sha256(json.dumps(signature).encode()).hexdigest(),
              voluntary=sum(x['voluntary'] for x in info),involuntary=sum(x['involuntary'] for x in info),
@@ -205,6 +238,8 @@ def measured(folder,variant,jobs):
     if 'RMS_' in inside or 'mem=511M' in (folder/'config.json').read_text():
         row.update(rms_events(inside,{t[1] for t in tasks}))
         require(row['rmsStreams']==row['hwSwaps'], 'unmatched physical transfers')
+    if 'dialogue' in jobs[0]:
+        row.update(toolCalls=sum(r['calls'] for r in info),toolBytes=sum(r['payload'] for r in info))
     return row,info
 
 def write_json(file,data):
@@ -215,6 +250,9 @@ def export(out,meta):
     rows,details=[],[]
     for key,item in meta['cases'].items():
         for v in VARIANTS:
+            if 'dialogue' in item['jobs'][0]:
+                require((out/key/v/'input.sha256').read_text().strip()==item['initrd'],
+                        f'{key}/{v}: boot image differs from the shared image')
             row,proc=measured(out/key/v,v,item['jobs'])
             if meta.get('hw_group'):
                 require(row['requests']==0,'unexpected scheduling trap in group')
@@ -259,6 +297,8 @@ def run(args):
             'use an even --workers from 2 to 32, positive --jobs')
     plan=manifest(args.inputs.resolve(strict=True),args.workers,args.insts,args.end_pc,
                   args.end_hits,args.start_at_entry)
+    require(args.dialogue or not (args.inputs/'dialogue.json').exists(),
+            'input contains tool exchanges, include --dialogue --rms to time them')
     if args.only:
         require(all(k in plan for k in args.only),'unknown --only name. Choices: '+str(list(plan)))
         plan={k:plan[k] for k in args.only}
@@ -285,9 +325,13 @@ def run(args):
             key=f'S{index:03d}'
             folder=out/key
             folder.mkdir()
+            if args.dialogue:
+                require(args.rms,'use --rms for matched dialogue experiments')
+                attach_dialogue(args.inputs,batch)
+                label='pytest + tool IPC'
             cpio=archive(batch,args.hw_group)
             (lab/'init.cpio').write_bytes(cpio)
-            jobs=[{k:r[k] for k in ('label','sha256','ksim','expected_insts','expected_path') if k in r} for r in batch]
+            jobs=[{k:r[k] for k in ('label','sha256','ksim','expected_insts','expected_path','dialogue') if k in r} for r in batch]
             meta['cases'][key]=dict(label=label,jobs=jobs,initrd=hashlib.sha256(cpio).hexdigest())
             write_json(out/'experiment.json',meta)
             print(key,label,flush=True)
@@ -299,6 +343,8 @@ def run(args):
                      '-v',f'{path}:/out','-w','/lab',image,'bash','/cfg/one.sh',v,'slice',str(args.workers),'1','/out']
                 if args.rms: cmd[2:2]=['-e','VMT_FS_RMS=1']
                 if args.hw_group: cmd[2:2]=['-e','VMT_FS_GROUP=1']
+                if args.dialogue:
+                    cmd[2:2]=['-e','VMT_FS_DIALOGUE=1']
                 print('START',key,v,flush=True)
                 if subprocess.run(cmd).returncode:
                     raise RuntimeError(f'{key}/{v}: inspect {path}/run.log and system.terminal')
@@ -314,6 +360,7 @@ def main():
     p.add_argument('--verify',type=Path,help='recheck an existing output directory without Docker')
     p.add_argument('--rms',action='store_true',help='enable hardware group with physical register store and O3 injection')
     p.add_argument('--hw-group',action='store_true',help='trusted bounded EL0 snapshots only')
+    p.add_argument('--dialogue',action='store_true',help='include recorded tool IPC in the timed region')
     p.add_argument('--roi',action='store_true')
     p.add_argument('--workers',type=int,default=16)
     p.add_argument('--only',action='append',help='workload name, repeatable')
@@ -425,6 +472,29 @@ const get=(s,v)=>""")
 <p>每行原始证据位于 S编号/配置名/。查看 <a href="processes.csv">processes.csv</a> 核对每个进程，<a href="results.csv">results.csv</a> 包含各批各组统计。原始日志可通过以下命令离线复核。</p>
 <pre>./run-fs.sh --verify "/path/to/results/fs-xxxx"</pre>
 """)
+    if 'toolCalls' in rows[0]:
+        template=template.replace('物理现场区与硬件调度 · ARM O3','SWE-bench · pytest 计算与工具通信')
+        template=template.replace("+' 个进程 · '", "+' 个工作进程及等量工具进程 · '")
+        panel=[]
+        for key,case in cases.items():
+            base=next(r for r in rows if r['variant']=='B0' and r['name']==key)
+            panel.append(f"""<div class="panel box"><h3>{escape(key)} · 九组共用一份只读输入</h3>
+<p>{len(case['jobs'])} 个工作进程执行共 {base['units']:,} 条 pytest 快照指令。每个进程完成计算后，向独立工具进程发送记录的命令，再阻塞读取记录的返回内容。全批共 {base['toolCalls']:,} 轮、双向 {base['toolBytes']:,} 字节。每组均已通过独立路径、通信轮次和字节校验。</p>
+<p>包含 Linux 管道、调度、同步和收发校验。VMT 在计算窗口内工作，KCC 可覆盖整个计时区间。工具侧只重放通信，未执行命令或模拟模型推理、外网延迟。不同任务的计算和通信可交叠。</p>
+<p>启动镜像 SHA-256</p><pre>{escape(case['initrd'])}</pre></div>""")
+            cells=[]
+            for job in case['jobs']:
+                spec=job['dialogue']
+                cells.append(f"<tr><td>{escape(job['label'])}</td><td>{job['expected_insts']:,}</td>"
+                             f"<td>{spec['calls']:,}</td><td>{spec['payload']:,}</td></tr>")
+            panel.append('<details class="panel"><summary>查看逐任务工作量</summary>'
+                         '<div class="scroller"><table><thead><tr><th>任务</th><th>计算指令</th>'
+                         '<th>通信轮次</th><th>双向字节</th></tr></thead><tbody>'
+                         +''.join(cells)+'</tbody></table></div></details>')
+        target='<div class="callout" id="reading"></div>'
+        template=template.replace(target,target+''.join(panel))
+        template=template.replace('负值表示用时缩短。','负值表示用时缩短。固定工作量包含计算和双向管道通信。')
+        template=template.replace('每批 '+str(meta['workers'])+' 个独立 Linux 进程。单文件会创建多个副本，混合队列按清单顺序循环。','每个任务各有一对 Linux 工作进程与工具进程。')
     data=dict(rows=rows,scenarios=list(cases),variants=VARIANTS,labels=names,meta=meta)
     payload=json.dumps(data,ensure_ascii=False).replace('<','\\u003c')
     (out/'report.html').write_text(template.replace('@@DATA@@',payload),encoding='utf8')
