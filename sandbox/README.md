@@ -1,5 +1,7 @@
 # ARM O3 下的 SWE-bench 沙箱负载
 
+[跨进程 VMT 调度器优化与消融实验](../docs/vmt-policy.md) · [B 组报告](../docs/vmt-policy-b/report.html)
+
 [两批对照总览](../docs/sandbox.html) · [A 组详情](../docs/sandbox-local/report.html) · [B 组详情](../docs/sandbox-balanced/report.html) · [采样分布](profiles.json)
 
 ## 使用范围

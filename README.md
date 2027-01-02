@@ -1,5 +1,7 @@
 # 跨进程 VMT · gem5 ARM O3
 
+[跨进程 VMT 调度器优化与消融实验](docs/vmt-policy.md) · [B 组报告](docs/vmt-policy-b/report.html)
+
 [新版沙箱负载与分层抽样](sandbox/README.md) · [两批共 18 组对照报告](docs/sandbox.html)
 
 [统一负载对照实验 · SWE-bench 计算与工具进程通信](docs/fs-agent.md) · [九组实测报告](docs/rms-agent/report.html)

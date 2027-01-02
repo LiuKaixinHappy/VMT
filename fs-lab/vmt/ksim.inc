@@ -23,6 +23,14 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst,Addr successor)
             if (!--outstandingOps) {
                 std::cout<<"RMS_END "<<serial<<" "<<firstIssue<<" "
                          <<lastRestore<<" "<<curTick()<<std::endl;
+                if (policy.reuse || policy.pace) {
+                    if (reuseHint) std::cout<<"VMT_REUSE "<<serial<<" "<<curTick()<<std::endl;
+                    if (transferSource && !members.at(transferSource).done)
+                        policy.complete(transferSource,executing,stream.size(),
+                                        uint64_t(cpu->curCycle()),reuseHint);
+                    else policy.clear();
+                }
+                reuseHint=false;
                 injecting=false;
                 stream.clear();
             }

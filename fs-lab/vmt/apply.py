@@ -63,6 +63,7 @@ def hardware_hooks(ed, root):
     ed.files[o / "group.inc"]=(HERE / "group.inc").read_text()
     ed.before(o / "commit.cc", "        cpu->processInterrupts(cpu->getInterrupts());\n",
               "        groupInterrupt(cpu);\n")
+    ed.files[o / "switch_policy.hh"]=(HERE / "switch_policy.hh").read_text()
     ed.files[o / "account.hh"]=(HERE / "account.hh").read_text()
     ed.files[o / "partial.inc"]=(HERE / "partial.inc").read_text()
     ed.files[o / "rms.inc"]=(HERE / "rms.inc").read_text()

@@ -1,6 +1,10 @@
 // Trusted, bounded EL0 groups. One ARM O3 core and one Linux owner.
 // The guest supplies the two instruction sequences and private backing pages.
 namespace {
+SwitchPolicy policy;
+uint32_t transferSource=0;
+bool reuseHint=false;
+uint64_t lastHeld=0;
 struct Member {
     Addr root0, root1, save, restore, resume;
     uint64_t wait = 0;
@@ -29,6 +33,7 @@ bool reserved(uint32_t tag)
 
 void groupDispatch(uint32_t next)
 {
+    policy.clear();
     if (inGroupIrq) {
         parked.emplace(sliceOwner,Suspended{executing,selected,transferring});
         std::cout<<"GROUP_PARK "<<sliceOwner<<" "<<executing<<" "<<next<<std::endl;
@@ -100,10 +105,25 @@ Addr groupCheck(CPU *cpu,const DynInstPtr &inst,FsVmtTable &table,
     if (miss==misses.end() || miss->second.first+age*cpu->clockPeriod()<curTick()
         || miss->second.second>curTick())
         return 0;
-    for (size_t i=ring.size();i;--i) {
-        auto id=ring.front();
-        ring.pop_front();
-        ring.push_back(id);
+    if (policy.held(executing,uint64_t(cpu->curCycle()))) {
+        if (lastHeld!=serial) {
+            lastHeld=serial;
+            std::cout<<"VMT_HELD "<<serial<<" "<<curTick()<<std::endl;
+        }
+        return 0;
+    }
+    // A bypass leaves the round-robin cursor untouched. Apply every normal
+    // eligibility check even to the last issuer. One regular pick per burst.
+    auto preferred=policy.preferred(executing);
+    for (size_t i=ring.size();preferred || i;) {
+        auto id=preferred ? preferred : ring.front();
+        bool hint=preferred!=0;
+        if (hint) preferred=0;
+        else {
+            --i;
+            ring.pop_front();
+            ring.push_back(id);
+        }
         auto *slot=table.find(id);
         if (!slot || reserved(id) || !slot->ready || id==executing || !members.count(id))
             continue;
@@ -111,6 +131,7 @@ Addr groupCheck(CPU *cpu,const DynInstPtr &inst,FsVmtTable &table,
         auto &old=members.at(executing);
         if (peer.wait || peer.done || peer.root0==old.root0)
             continue;
+        if (rmsMode) reuseHint=hint;
         if (tentative.fence) {
             tentative.seq=inst->seqNum;
             tentative.pc=inst->pcState().instAddr();

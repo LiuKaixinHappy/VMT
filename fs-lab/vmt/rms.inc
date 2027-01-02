@@ -29,6 +29,7 @@ void releaseRms(CPU *cpu,uint32_t id)
     if (i==frames.end()) return;
     fatal_if(reserved(id) || executing==id || members.at(id).wait,
              "reclaim of live context %u",id);
+    if (policy.current==id || policy.previous==id) policy.clear();
     auto slot=(i->second.base-RmsBase)/4096;
     oracle.at(slot).fill(0);
     cpu->system->physProxy.writeBlob(RmsBase+slot*4096,oracle[slot].data(),4096);
@@ -207,6 +208,7 @@ Addr emitRms(CPU *cpu,uint32_t from,uint32_t to,Addr resume,bool full)
     if (full) loads.set();
     loads.set(31);
     if (!tentative.fence) transferState(cpu,from,to);
+    transferSource=from;
     ++serial;
     firstIssue=lastRestore=0;
     const auto count=stores.count()+loads.count();

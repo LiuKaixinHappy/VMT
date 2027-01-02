@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>跨进程 VMT 调度策略对照</title>
+<style>
+body{margin:0;background:#f6f7f9;color:#183246;font:16px/1.7 system-ui,sans-serif}
+header{background:#122e40;color:white;padding:36px 0}
+main,article{width:min(1230px,93%);margin:auto}
+h1{margin:5px 0;font-size:clamp(25px,4vw,40px)}
+h2{margin-top:32px;font-size:22px}header small{color:#92dfd3;letter-spacing:2px}
+p{max-width:970px}section{overflow:auto;border:1px solid #dde3e9;border-radius:12px;background:white}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{text-align:right;padding:10px;border-bottom:1px solid #e2e6ea}th{background:#e6ecf1}th:first-child,td:first-child{text-align:left}
+tr:hover{background:#edf8f5}b,a{color:#00604c}em{color:#98411b;font-style:normal}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;background:#e8eef1}
+footer{margin:28px 0 60px}.note{background:#e3f3ef;padding:14px;border-left:3px solid #148471}
+</style><header><article><small>ARM O3 · 2 GHz · 单核单槽 · LINUX 6.12</small>
+<h1>跨进程 VMT 调度策略对照</h1>同一镜像、同一内核，按完成整批工作的模拟周期比较。</article></header><main><h2>S001　SWE16 · pytest + live tools + IPC</h2><p>16 个计算窗口，共 15,500,000 条切片指令。另有 16 次真实工具调用和 1,038 轮通信重放。 各组路径及工作量一致。每项只运行一次，小幅差异需要重复验证。</p><section><table><tr><th>组别</th><th>总周期</th><th>比 EEVDF</th><th>比同容量轮转</th><th>Linux 换人</th><th>硬件交接</th><th>间隔拦截窗口</th><th>复用交接</th><th>DTLB 未命中</th><th>L2 需求未命中</th></tr><tr><td>B0 · EEVDF</td><td>98,663,681</td><td><b>1.00000×</b></td><td><b>1.00000×</b></td><td>2,279</td><td>0</td><td>0</td><td>0</td><td>202,902</td><td>725,238</td></tr><tr><td>V8 · 原轮转</td><td>97,429,607</td><td><b>1.01267×</b></td><td><b>1.00000×</b></td><td>2,294</td><td>13,241</td><td>0</td><td>0</td><td>213,407</td><td>720,354</td></tr><tr><td>V8 · 间隔限制</td><td>98,229,196</td><td><b>1.00442×</b></td><td><em>0.99186×</em></td><td>2,293</td><td>6,315</td><td>5,652</td><td>0</td><td>212,490</td><td>722,430</td></tr><tr><td>V8 · 优先复用</td><td>97,638,653</td><td><b>1.01050×</b></td><td><em>0.99786×</em></td><td>2,330</td><td>9,732</td><td>0</td><td>7,765</td><td>208,708</td><td>719,676</td></tr><tr><td>V8 · 组合</td><td>97,015,464</td><td><b>1.01699×</b></td><td><b>1.00427×</b></td><td>2,338</td><td>4,284</td><td>3,713</td><td>3,746</td><td>204,199</td><td>706,752</td></tr><tr><td>V16 · 原轮转</td><td>105,058,987</td><td><em>0.93913×</em></td><td><b>1.00000×</b></td><td>2,290</td><td>27,236</td><td>0</td><td>0</td><td>328,161</td><td>851,344</td></tr><tr><td>V16 · 间隔限制</td><td>106,560,910</td><td><em>0.92589×</em></td><td><em>0.98591×</em></td><td>2,291</td><td>14,815</td><td>11,937</td><td>0</td><td>318,193</td><td>858,477</td></tr><tr><td>V16 · 优先复用</td><td>101,424,377</td><td><em>0.97278×</em></td><td><b>1.03584×</b></td><td>2,287</td><td>22,035</td><td>0</td><td>17,816</td><td>246,442</td><td>794,019</td></tr><tr><td>V16 · 组合</td><td>100,037,918</td><td><em>0.98626×</em></td><td><b>1.05019×</b></td><td>2,277</td><td>10,488</td><td>8,991</td><td>9,170</td><td>223,988</td><td>763,850</td></tr></table></section><p>加速比为参照周期除以本行周期。间隔拦截窗口指发生过至少一次抑制的交接后窗口，未保证当时一定有可选同伴。复用交接只统计已提交的优先交接。</p><pre>initrd SHA-256  041fc243af78d8b7de5f56fc9eb6e50f3c88815fd7b00253c3f8f2b847ed28bd</pre><h2>策略如何工作</h2>
+<p>保留原版 L2 未命中通知、就绪资格、EEVDF 额度及回滚。完成一次至少 32 个内部保存与恢复操作的交接后，间隔限制让当前进程先运行 512 周期再考虑下一次访存换出。优先复用尝试选取刚换出的进程，最多连续七次，随后按轮转队列选人。组合同时开启两项。小现场不启用这些提示。</p>
+<p class="note">间隔限制不阻挡中断、Linux 调度、完成归还或额度到期归还。调度提示按零额外选择延迟建模，未进行电路综合。总周期包含内核和等待。DTLB 和 L2 计数覆盖完整窗口，不能据此单独做因果归因。</p>
+<h2>复测</h2><pre>./run-fs.sh results/balanced --roi --sandbox --workers 16 --jobs 9 --study</pre><footer><a href="results.csv">全部计数</a>　<a href="processes.csv">逐进程证据</a></footer></main></html>

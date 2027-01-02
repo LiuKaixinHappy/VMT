@@ -256,6 +256,9 @@ def write_json(file,data):
     file.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
 
 def export(out,meta):
+    if meta.get('study'):
+        from policy_study import evaluate
+        return evaluate(out,meta,measured)
     require(len(meta['cases'])==meta.get('planned',len(meta['cases'])), 'incomplete workload collection')
     rows,details=[],[]
     for key,item in meta['cases'].items():
@@ -268,6 +271,11 @@ def export(out,meta):
                 require(row['requests']==0,'unexpected scheduling trap in group')
             if meta.get('rms'):
                 require('rmsStreams' in row, 'missing reserved memory')
+            if meta.get('policy','round')!='round' and v.startswith('V'):
+                from policy_study import counters
+                trace=(out/key/v/'run.log').read_text()
+                require('VMT_POLICY '+meta['policy']+'\n' in trace,'missing policy confirmation')
+                counters(trace,meta['policy'])
             if v=='B0': base=row
             require(row['checksum']==base['checksum'],f'{key}/{v}: path differs from B0')
             row.update(name=key,speedup=base['cycles']/row['cycles'])
@@ -298,6 +306,8 @@ def runtime(lab):
 
 def run(args):
     if args.sandbox: args.dialogue=args.rms=True
+    if args.study or args.policy!='round':args.rms=True
+    require(not args.study or args.policy=='round','--study covers every policy')
     if args.rms: args.hw_group=True
     if args.verify:
         out=args.verify.resolve(strict=True)
@@ -330,6 +340,8 @@ def run(args):
     with tempfile.TemporaryDirectory(dir=out,prefix='runtime-') as tmp:
         lab=Path(tmp)
         runtime(lab)
+        meta['study']=args.study
+        meta['policy']=args.policy
         meta['rms']=args.rms
         meta['hw_group']=args.hw_group
         write_json(out/'experiment.json',meta)
@@ -350,8 +362,9 @@ def run(args):
             meta['cases'][key]=dict(label=label,jobs=jobs,initrd=hashlib.sha256(cpio).hexdigest())
             write_json(out/'experiment.json',meta)
             print(key,label,flush=True)
-            def simulate(v):
-                path=folder/v
+            def simulate(pair):
+                v,policy=pair
+                path=folder/(v+'-'+policy if args.study else v)
                 path.mkdir()
                 cmd=['docker','run','--rm','--platform','linux/arm64','--network=none','--ulimit','core=0',
                      '-e','VMT_FS_KSIM=1','-e',f'SLICE_MAX_TICKS={args.max_ticks}','-v',f'{lab}:/lab:ro','-v',f'{FS}:/cfg:ro',
@@ -360,19 +373,28 @@ def run(args):
                 if args.hw_group: cmd[2:2]=['-e','VMT_FS_GROUP=1']
                 if args.dialogue:
                     cmd[2:2]=['-e','VMT_FS_DIALOGUE=1']
-                print('START',key,v,flush=True)
+                if v.startswith('V') and args.rms:
+                    cmd[2:2]=['-e','VMT_FS_POLICY='+policy]
+                print('START',key,v,policy,flush=True)
                 if subprocess.run(cmd).returncode:
                     raise RuntimeError(f'{key}/{v}: inspect {path}/run.log and system.terminal')
                 row,_=measured(path,v,jobs)
-                print('PASS',key,v,row['cycles'],'cycles,',row['osSwitches'],'switches',flush=True)
+                print('PASS',key,v,policy,row['cycles'],'cycles,',row['osSwitches'],'switches',flush=True)
             with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-                list(pool.map(simulate,VARIANTS))
+                if args.study:
+                    from policy_study import experiments
+                    pairs=experiments()
+                else:
+                    pairs=[(v,args.policy if v.startswith('V') else 'round') for v in VARIANTS]
+                list(pool.map(simulate,pairs))
     export(out,meta)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('inputs',type=Path,nargs='?')
     p.add_argument('--verify',type=Path,help='recheck an existing output directory without Docker')
+    p.add_argument('--study',action='store_true',help='run B0 plus round, pace, reuse and hybrid at V8 and V16')
+    p.add_argument('--policy',choices=('round','pace','reuse','hybrid'),default='round')
     p.add_argument('--rms',action='store_true',help='enable hardware group with physical register store and O3 injection')
     p.add_argument('--hw-group',action='store_true',help='trusted bounded EL0 snapshots only')
     p.add_argument('--sandbox',action='store_true',help='trusted ARM64 sandbox image with live tools, implies --dialogue --rms')
@@ -526,6 +548,10 @@ const get=(s,v)=>""")
     if 'liveCalls' in rows[0]:
         template=template.replace('SWE-bench · pytest 计算与工具通信','SWE-bench · 计算、工具执行与进程通信')
         template=template.replace('计算和双向管道通信','计算、工具子进程与三类进程通信')
+    if meta.get('policy','round')!='round':
+        from policy_study import NAMES
+        title='VMT 调度策略为'+NAMES[meta['policy']]+'。'
+        template=template.replace('<p id="lead"></p>','<p id="lead"></p><p>'+title+'</p>')
     data=dict(rows=rows,scenarios=list(cases),variants=VARIANTS,labels=names,meta=meta)
     payload=json.dumps(data,ensure_ascii=False).replace('<','\\u003c')
     (out/'report.html').write_text(template.replace('@@DATA@@',payload),encoding='utf8')

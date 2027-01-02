@@ -9,6 +9,7 @@ void rmsAbort()
 {
     if (!tentative.fence) return;
     std::cout<<"RMS_ABORT "<<serial<<" "<<curTick()<<std::endl;
+    reuseHint=false;
     ring=std::move(tentative.order);
     tentative=Reservation{};
     injecting=false;

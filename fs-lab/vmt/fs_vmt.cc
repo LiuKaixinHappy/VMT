@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include <cstdlib>
+#include <string>
+#include "cpu/o3/switch_policy.hh"
 #include <deque>
 #include <bitset>
 #include "cpu/o3/account.hh"
@@ -64,6 +66,13 @@ FsVmt::FsVmt(CPU *c, const BaseO3CPUParams &p) :
     cpu(c), table(p.fsVmtContexts), threshold(p.fsVmtThreshold),
     cooldown(p.fsVmtCooldown), stats(c)
 {
+    if (auto mode=std::getenv("VMT_FS_POLICY"); mode && enabled() && rmsMode) {
+        const std::string name(mode);
+        policy.pace=(name=="pace" || name=="hybrid");
+        policy.reuse=(name=="reuse" || name=="hybrid");
+        fatal_if(name!="round" && !policy.pace && !policy.reuse,"invalid FS switch policy");
+        std::cout<<"VMT_POLICY "<<name<<std::endl;
+    }
     fatal_if(!FsVmtTable::valid(p.fsVmtContexts) ||
              (enabled() && (!FullSystem || p.numThreads != 1 || !threshold ||
                             !cooldown || p.checker)),
