@@ -1,6 +1,6 @@
 # 跨进程 VMT · gem5 ARM O3
 
-> **组内硬件调度原型**　[复测与适用限制](docs/fs-group.md)。运行 `./run-fs.sh tests/ksim --roi --hw-group --workers 16 --jobs 9 --only mixed`。下文未带此参数的 VMT 实验保留旧版内核重选路径。
+> **组内硬件调度原型**　[两批九组实测报告](docs/fs-group-results/report.html) · [复测与适用限制](docs/fs-group.md)。运行 `./run-fs.sh tests/ksim --roi --hw-group --workers 16 --jobs 9 --only mixed`。下文未带此参数的 VMT 实验保留旧版内核重选路径。
 
 > **当前分支 · Linux FS 切片九组实验**　[另一台机器的执行说明](docs/fs-slices.md)　从仓库根运行 `./run-fs.sh tests/ksim --roi --only mixed --workers 16`。使用自己的目录请看说明里的 ROI 选项。根目录 `run.sh` 是另一套 SE 双槽对照。
 

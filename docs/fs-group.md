@@ -3,7 +3,7 @@
 从仓库根目录运行。系统要求与[切片重放](fs-slices.md)一致。保留 `--hw-group` 才进入本实验，去掉它会复测旧版每次提名后进内核的路径。不要将两套实验的 B0 混用。
 
 ```bash
-./run-fs.sh tests/ksim --roi --hw-group --workers 16 --jobs 9 --only mixed
+./run-fs.sh tests/ksim --roi --hw-group --workers 16 --jobs 9 --only chase --only mixed
 python3 -B fs-lab/slices/test_group.py
 # 使用刚才打印的 Results 目录
 ./run-fs.sh --verify results/fs-xxxx
@@ -16,7 +16,7 @@ python3 -B fs-lab/slices/test_group.py
 1. 客户程序 fork 出独立进程，每个进程通过 prctl 注册。内核报告注册、唤醒和实际切换。所有切片在统一屏障前预装状态。模拟器从已提交的注册指令捕获页表寄存器和入口。Linux EEVDF 选出当前任务 A。
 2. [缓存和提交补丁](../fs-lab/vmt/apply.py)在 L2 读未命中时记录物理行，标签延迟 8 周期再加 3 周期通知。只考虑请求发出后匹配的通知。普通单条读到达 ROB 队首、没有旧写待提交且读仍未完成时，[硬件队列](../fs-lab/vmt/group.inc)沿注册顺序循环选择不同页表、驻留、就绪且没有在途触发读的 B。重放后至少提交一次读才能再次触发。旧版 32 和 4096 两个参数在这条路径不生效。
 3. O3 从该读开始撤销，保留原缓存请求。控制流转入[保存和恢复序列](../fs-lab/slices/group.h)，按普通 ARM 指令计时。保存后屏障确保写入可见，模拟硬件更换 TTBR0 和 TTBR1，再恢复 B 并转到其 PC。原请求按指令序号返回，清除 A 的等待位。组内交接不发专用异常。
-4. [提交钩子](../fs-lab/vmt/ksim.inc)单独统计每个逻辑进程的工作量。借用窗口的 B 完成时归还 A，B 以后被 Linux 调度时只执行结束处理。若 B 在中途被换出，其下次入口恢复未完成的现场。进内核时必须保持任务身份正确，IRQ 进入时重新装入 Linux 所有者的页表，ERET 返回时恢复逻辑执行者的页表并重定向取指。IRQ 期间若 Linux 换人，按原任务保留执行者和交接阶段，暂停期间禁止将相关成员选作候选。原任务下次被选中时恢复。若 Linux 要直接运行被其他挂起任务借用的成员，或切片触发同步异常，则中止仿真。
+4. [提交钩子](../fs-lab/vmt/ksim.inc)单独统计每个逻辑进程的工作量。借用窗口的 B 完成时归还 A，B 以后被 Linux 调度时只执行结束处理。若 B 在中途被换出，其下次入口恢复未完成的现场。进内核时必须保持任务身份正确，IRQ 进入时重新装入 Linux 所有者的页表，ERET 返回时恢复逻辑执行者的页表并重定向取指。IRQ 期间若 Linux 换人，按原任务保留执行者和交接阶段，暂停期间禁止将相关成员选作候选。原任务下次被选中时恢复。若 Linux 选中被挂起任务借用的进程，该进程会在入口以自身身份执行 sched_yield 后重试，开销计入总周期。切片内同步异常仍会中止仿真。
 
 ## 验收与限制
 
@@ -24,3 +24,28 @@ python3 -B fs-lab/slices/test_group.py
 - 仅运行受信任、固定映射、无系统调用、无缺页、固定 TLS 的短 EL0 快照。启动时以清零的 FP/SIMD 和 FP 控制状态为前提。未覆盖 SVE、SME、独占访问、迁移、ASID 回收或多租户安全。不应把不受信任的任意 ELF 加入组。
 - 当前由模拟器控制切换，现场位于各进程同一虚拟地址的私有 4 KiB 页。有效布局 800 B，含 31 个 GPR、SP、NZCV、TLS、FPCR、FPSR、32 个 Q 寄存器。TLS 固定，PC 在模拟器另存。保存和恢复序列仍从用户态取指，带有屏障和完整流水线重定向。
 - 对照[设计核对表](fs-vmt-comparison.html)，还缺受保护的物理 RMS、Dirty/Written 选择、译码后注入、非队首部分冲刷、推测回滚及重叠恢复。驻留资格由内核事件更新，组为单一测试批次。Linux 将窗口时间记给原任务，尚无逐成员扣账、完整组抢占和通用异常移交。不能外推到在线 Agent、原论文收益或 SMT2。
+
+## 两批合成切片
+
+- chase 的 16 个进程各自访问 256 条缓存行，每次加载决定下一地址，每进程 771 条用户指令，合计 12,336 条。进程内的依赖使 O3 难以提前发出下一次加载。
+- mixed 将 chase、pc、count 和 saved 各复制四次，合计 6,620 条。pc 按分支第 97 次提交结束，count 按指令数结束，saved 从高地址恢复页执行并检查寄存器和 TLS 后提交结束标记。这样可以交叉检查不同终点和地址空间。
+- 两批均来自仓库 tests/ksim 的合成用例。没有真实 Agent 请求、网络等待或在线编译。KCC 提前返回为零时，应结合查询和命中计数判断覆盖率。
+
+## 离线验算
+
+[HTML 报告](fs-group-results/report.html) · [逐组数据](fs-group-results/results.csv) · [进程路径](fs-group-results/processes.csv) · [仿真证据](fs-group-results/raw.tar.gz)
+
+```bash
+d=$(mktemp -d)
+tar -xzf docs/fs-group-results/raw.tar.gz -C "$d"
+./run-fs.sh --verify "$d"
+cmp "$d/results.csv" docs/fs-group-results/results.csv
+```
+
+归档含两批各九组的 config.json、stats.txt、run.log、system.terminal、times.jsonl 和实验清单。复核器按 ROI 终点匹配统计块，并比较工作量和事件序列。HTML 中的 P50 是每批的第 50 百分位数，跨批合计不对中位数求和。
+
+## 本次测量
+
+两批总周期相加后，V2、V4、V8、V16 的 Speedup 为 0.9750、0.9722、0.9016、0.5140。所有 KCC 组均为 1.0000，期间没有提前返回的读包。两批全部 VMT 组的专用调度异常均为零。chase 的 V8、V16 各有一次中断挂起并恢复。最终测量未触发入口冲突让出，相关日志校验只经过单元测试。
+
+在 chase 中，V16 有 4,054 次访存换出和 4,060 次硬件交接。决定换出至页表交接的中位数为 80 周期，交接至原读返回仅余 32 周期，还需恢复现场。L1D 需求未命中由 B0 的 14,096 次升至 227,437 次。相同页内偏移可能导致 16 份现场竞争 8 路缓存的同一组。尚未用改变布局的独立对照验证原因。
