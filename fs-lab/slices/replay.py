@@ -256,6 +256,9 @@ def write_json(file,data):
     file.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
 
 def export(out,meta):
+    if meta.get('index_study'):
+        from index_study import evaluate
+        return evaluate(out,meta,measured)
     if meta.get('wake_study'):
         from wake_study import evaluate
         return evaluate(out,meta,measured)
@@ -314,8 +317,8 @@ def runtime(lab,wake=False):
 def run(args):
     if args.wake_cost:args.wake_study=True
     if args.sandbox: args.dialogue=args.rms=True
-    require(sum((args.research,args.control,args.transfer,args.fetch_study,args.wake_study))<=1,'choose one study mode')
-    if args.wake_study or args.fetch_study or args.transfer or args.control or args.research:args.study=True
+    require(sum((args.research,args.control,args.transfer,args.fetch_study,args.wake_study,args.index_study))<=1,'choose one study mode')
+    if args.index_study or args.wake_study or args.fetch_study or args.transfer or args.control or args.research:args.study=True
     if args.study or args.policy!='round':args.rms=True
     require(not args.study or args.policy=='round','--study covers every policy')
     if args.rms: args.hw_group=True
@@ -349,7 +352,8 @@ def run(args):
                     'python3','-c','import platform; assert platform.machine()=="aarch64"'],check=True)
     with tempfile.TemporaryDirectory(dir=out,prefix='runtime-') as tmp:
         lab=Path(tmp)
-        runtime(lab,args.wake_study)
+        runtime(lab,args.wake_study or args.index_study)
+        meta['index_study']=args.index_study
         meta['wake_study']=args.wake_study
         meta['wake_cost']=args.wake_cost
         meta['fetch_study']=args.fetch_study
@@ -386,6 +390,10 @@ def run(args):
                      '-e','VMT_FS_KSIM=1','-e',f'SLICE_MAX_TICKS={args.max_ticks}','-v',f'{lab}:/lab:ro','-v',f'{FS}:/cfg:ro',
                      '-v',f'{path}:/out','-w','/lab',image,'bash','/cfg/one.sh',v,'slice',str(args.workers),'1','/out']
                 label=policy
+                if args.index_study:
+                    wake,index=label.split('-')
+                    cmd[2:2]=['-e','VMT_WAKE='+wake,'-e','VMT_TLB_INDEX='+index]
+                    policy='pair' if v.startswith('V') else 'round'
                 if args.wake_study:
                     from wake_study import decode
                     wake,policy=decode(v,policy)
@@ -393,7 +401,7 @@ def run(args):
                 if args.fetch_study:
                     if policy!='off': cmd[2:2]=['-e','VMT_FETCH_SLOTS='+policy]
                     policy='pair' if v.startswith('V') else 'round'
-                if args.transfer or args.fetch_study or args.wake_study: cmd[2:2]=['-e','VMT_FS_WALK_GUARD=1']
+                if args.index_study or args.transfer or args.fetch_study or args.wake_study: cmd[2:2]=['-e','VMT_FS_WALK_GUARD=1']
                 if args.rms: cmd[2:2]=['-e','VMT_FS_RMS=1']
                 if args.hw_group: cmd[2:2]=['-e','VMT_FS_GROUP=1']
                 if args.dialogue:
@@ -406,7 +414,10 @@ def run(args):
                 row,_=measured(path,v,jobs)
                 print('PASS',key,v,label,row['cycles'],'cycles,',row['osSwitches'],'switches',flush=True)
             with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-                if args.wake_study:
+                if args.index_study:
+                    from index_study import experiments
+                    pairs=experiments()
+                elif args.wake_study:
                     from wake_study import experiments
                     pairs=experiments(args.wake_cost)
                 elif args.fetch_study:
@@ -426,6 +437,7 @@ def main():
     p.add_argument('--verify',type=Path,help='recheck an existing output directory without Docker')
     p.add_argument('--study',action='store_true',help='run B0 plus round, pace, reuse and hybrid at V8 and V16')
     p.add_argument('--wake-cost',action='store_true',help='resident wake, isolated and with a load gate')
+    p.add_argument('--index-study',action='store_true',help='matched L2 TLB indexing study with switch timing')
     p.add_argument('--wake-study',action='store_true',help='compare eligible wake hints with and without VMT residency')
     p.add_argument('--fetch-study',action='store_true',help='matched EEVDF and VMT instruction history study')
     p.add_argument('--transfer',action='store_true',help='compare Hybrid, pair, weave and woven at V8 and V16')

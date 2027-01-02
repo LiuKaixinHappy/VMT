@@ -76,6 +76,42 @@ def hardware_hooks(ed, root):
     ed.before(arm/"table_walker.hh","    TypeTLB modeToType(BaseMMU::Mode mode) const;\n",
               "    bool vmtBusy() { return drain()==DrainState::Draining; }\n")
     tlb=root / "src/arch/arm/tlb.cc"
+    ed.files[arm/"set_index.hh"]=(HERE/"set_index.hh").read_text()
+    ed.before(tlb,"namespace gem5\n{\n",'#include <cstdlib>\n#include "arch/arm/set_index.hh"\n')
+    ed.after(tlb,"using namespace ArmISA;\n",(HERE/"set_index.inc").read_text())
+    ed.before(tlb,"    for (auto candidate : indexingPolicy->getPossibleEntries(key)) {", """
+    if (indexFold && name()=="system.o3.mmu.l2_shared") {
+        auto probe=[&](unsigned salt) -> TlbEntry* {
+            auto idx=indexOnly(key,salt);
+            for (auto candidate : indexingPolicy->getPossibleEntries(idx)) {
+                auto e=static_cast<TlbEntry*>(candidate);
+                if (e->N==key.pageSize && e->match(key)) return prev=e;
+            }
+            return nullptr;
+        };
+        if (indexAsid && key.ignoreAsn) {
+            for (unsigned i=0;i<256;++i)
+                if (auto hit=probe(i)) return hit;
+            return nullptr;
+        }
+        if (indexAsid && indexSalt(key.asn))
+            if (auto hit=probe(indexSalt(key.asn))) return hit;
+        return probe(0);
+    }
+""")
+    ed.replace(tlb,"    TlbEntry *victim = table.findVictim(lookup_data);", """
+    auto victimKey=lookup_data;
+    if (indexFold && name()=="system.o3.mmu.l2_shared")
+        victimKey=indexOnly(lookup_data,indexAsid && !entry.global ?
+                            indexSalt(entry.asid) : 0);
+    TlbEntry *victim = table.findVictim(victimKey);""")
+    ed.after(tlb,"    table.setDebugFlag(::gem5::debug::TLB);\n", """
+    if (indexOption && name()=="system.o3.mmu.l2_shared") {
+        fatal_if(p.size!=1280 || p.assoc!=5,"unexpected TLB geometry");
+        std::cout<<"CTX_INDEX "<<indexOption<<std::endl;
+    }
+""")
+    ed.files[o / "switch_time.inc"]=(HERE/"switch_time.inc").read_text()
     ed.after(tlb, "namespace gem5\n{\n", "namespace o3 { unsigned vmtTlbOwner(); }\n")
     ed.before(tlb, '    DPRINTF(TLBVerbose, "Lookup %#x, asn %#x -> %s vmn 0x%x ss %s "', (HERE/"tlb_hint.inc").read_text())
     ed.files[o / "switch_policy.hh"]=(HERE / "switch_policy.hh").read_text()

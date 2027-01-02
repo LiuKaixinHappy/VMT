@@ -31,6 +31,7 @@
 namespace gem5::o3
 {
 #include "cpu/o3/ksim.inc"
+#include "cpu/o3/switch_time.inc"
 namespace
 {
 // Model an architected, privileged-only VMT request. Reuse the SVC vector
@@ -130,6 +131,10 @@ FsVmt::event(uint64_t val)
         break;
       case 3: table.wake(tag); break;
       case 4: // unconditionally observed real Linux context switch
+        if (traceSwitch) {
+            awaitUser=true;
+            std::cout<<"CTX_SWITCH "<<curTick()<<std::endl;
+        }
         ++stats.osSwitches;
         if (blocked)
             ++stats.osBlocked;
@@ -160,6 +165,7 @@ FsVmt::event(uint64_t val)
 void
 FsVmt::retire(const DynInstPtr &inst)
 {
+    if (traceSwitch) timingCommit(inst);
     fatal_if(groupMode && executing && !inGroupIrq && (inst->pcState().instAddr() >> 63),
              "interrupted owner=%u executing=%u vector=%#x ELR=%#x ESR=%#x FAR=%#x",
              sliceOwner,executing,inst->pcState().instAddr(),
