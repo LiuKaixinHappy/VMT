@@ -1,0 +1,31 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>跨进程 VMT 的收益来源</title><style>
+body{margin:0;background:#f4f7fa;color:#173849;font:16px/1.7 system-ui}
+header{background:#102f42;color:white;padding:2em 0}main,header div{width:min(1150px,92%);margin:auto}
+h1{font-size:clamp(26px,4vw,40px);margin:.3em 0}h2{margin-top:1.6em}small{letter-spacing:2px;color:#7ae5d2}
+p{max-width:950px}.numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+.numbers div,section{background:white;border:1px solid #d7e3ea;border-radius:12px;padding:16px}
+b{display:block;color:#086855;font-size:28px}section,pre{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
+td,th{padding:9px;text-align:right;border-bottom:1px solid #d7e5ea;font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left}th{background:#e2eff4}.target{background:#daf5ed}a{color:#086855}
+pre{background:#dfebf0;padding:16px}footer{padding:24px 0 60px}</style>
+<header><div><small>ARM O3 · 2 GHz · 单核单槽 · LINUX 6.12</small>
+<h1>跨进程 VMT 的收益来自哪里</h1>固定 16 个进程，分开衡量唤醒顺序、上下文驻留与访存换出。</div></header>
+<main><h2>如何读这份报告</h2>
+<p>绿色行是同一套 V8 驻留唤醒与访存预测策略。比值为参照组总周期除以本行周期，大于 1 表示加速。对 EEVDF 的比值衡量整套方案，对纯软件提示的比值衡量额外增量，对仅驻留提示的比值衡量开启访存预测换出的变化。不同策略会改变后续调度、缓存与中断，无法按比例直接拆分因果贡献。</p><article><h2>B 组 · 1,038 轮通信</h2>
+    <div class="numbers"><div>V8 组合比 EEVDF<b>1.10392×</b></div>
+    <div>比纯软件提示<b>1.00760×</b></div>
+    <div>比仅驻留提示<b>1.00627×</b></div></div>
+    <p>总周期变化 -9.41%，基线与组合相差 9,296,884 周期。1.10× 对应最多 89,781,943 周期。组合发生 4 次硬件交接，Linux 换人 2,284 次。</p>
+    <section><table><tr><th>方案</th><th>总周期</th><th>比 EEVDF</th><th>比软件</th><th>Linux 换人</th><th>硬件交接</th><th>L2 未命中</th><th>DTLB 未命中</th></tr><tr><td>EEVDF</td><td>98,760,138</td><td>1.00000×</td><td>0.91275×</td><td>2,302</td><td>0</td><td>722,288</td><td>210,497</td></tr><tr><td>纯软件唤醒</td><td>90,143,451</td><td>1.09559×</td><td>1.00000×</td><td>2,294</td><td>0</td><td>599,255</td><td>167,318</td></tr><tr><td>V8 · 仅驻留提示</td><td>90,024,519</td><td>1.09704×</td><td>1.00132×</td><td>2,297</td><td>0</td><td>595,360</td><td>165,217</td></tr><tr class="target"><td>V8 · 驻留＋预测</td><td>89,463,254</td><td>1.10392×</td><td>1.00760×</td><td>2,284</td><td>4</td><td>585,895</td><td>164,415</td></tr><tr><td>V8 · 驻留＋成对搬运</td><td>90,679,709</td><td>1.08911×</td><td>0.99409×</td><td>2,275</td><td>5,744</td><td>616,396</td><td>176,884</td></tr><tr><td>V16 · 仅驻留提示</td><td>90,157,931</td><td>1.09541×</td><td>0.99984×</td><td>2,393</td><td>0</td><td>596,723</td><td>164,061</td></tr><tr><td>V16 · 驻留＋预测</td><td>90,215,934</td><td>1.09471×</td><td>0.99920×</td><td>2,355</td><td>4</td><td>598,321</td><td>165,255</td></tr><tr><td>V16 · 驻留＋成对搬运</td><td>93,746,286</td><td>1.05348×</td><td>0.96157×</td><td>2,352</td><td>9,032</td><td>668,134</td><td>199,353</td></tr></table></section><p><a href="vmt-wake-cost-b/report.html">逐项说明与复测</a> · <a href="vmt-wake-cost-b/results.csv">完整计数</a> · <a href="vmt-wake-cost-b/raw.tar.gz">复核归档</a></p></article><article><h2>A 组 · 183 轮通信</h2>
+    <div class="numbers"><div>V8 组合比 EEVDF<b>1.01663×</b></div>
+    <div>比纯软件提示<b>0.99442×</b></div>
+    <div>比仅驻留提示<b>1.00680×</b></div></div>
+    <p>总周期变化 -1.64%，基线与组合相差 1,116,970 周期。1.10× 对应最多 62,081,696 周期。组合发生 4 次硬件交接，Linux 换人 579 次。</p>
+    <section><table><tr><th>方案</th><th>总周期</th><th>比 EEVDF</th><th>比软件</th><th>Linux 换人</th><th>硬件交接</th><th>L2 未命中</th><th>DTLB 未命中</th></tr><tr><td>EEVDF</td><td>68,289,866</td><td>1.00000×</td><td>0.97816×</td><td>576</td><td>0</td><td>546,547</td><td>121,981</td></tr><tr><td>纯软件唤醒</td><td>66,798,317</td><td>1.02233×</td><td>1.00000×</td><td>565</td><td>0</td><td>523,838</td><td>116,660</td></tr><tr><td>V8 · 仅驻留提示</td><td>67,629,376</td><td>1.00977×</td><td>0.98771×</td><td>581</td><td>0</td><td>535,434</td><td>116,856</td></tr><tr class="target"><td>V8 · 驻留＋预测</td><td>67,172,896</td><td>1.01663×</td><td>0.99442×</td><td>579</td><td>4</td><td>531,248</td><td>116,269</td></tr><tr><td>V8 · 驻留＋成对搬运</td><td>68,682,536</td><td>0.99428×</td><td>0.97257×</td><td>558</td><td>6,962</td><td>560,088</td><td>129,113</td></tr><tr><td>V16 · 仅驻留提示</td><td>67,712,246</td><td>1.00853×</td><td>0.98650×</td><td>594</td><td>0</td><td>536,145</td><td>117,600</td></tr><tr><td>V16 · 驻留＋预测</td><td>67,210,479</td><td>1.01606×</td><td>0.99387×</td><td>584</td><td>4</td><td>530,993</td><td>117,177</td></tr><tr><td>V16 · 驻留＋成对搬运</td><td>71,297,701</td><td>0.95781×</td><td>0.93689×</td><td>553</td><td>9,952</td><td>609,810</td><td>151,147</td></tr></table></section><p><a href="vmt-wake-cost-a/report.html">逐项说明与复测</a> · <a href="vmt-wake-cost-a/results.csv">完整计数</a> · <a href="vmt-wake-cost-a/raw.tar.gz">复核归档</a></p></article><h2>OS 和硬件各自做了什么</h2>
+<p>EEVDF 基线照常选人。软件提示在涉及已注册任务的跨地址空间唤醒时优先提名对端。驻留方案先查 VMT 的任务表，任一方命中才给出该提示。两种提示模式均启用 Linux 的 next buddy 路径并检查候选资格，仍按实际运行时间记账。硬件不接管系统调用。V8 和 V16 表示虚拟上下文容量，只有一个执行槽。</p>
+<p>预测器使用已返回请求的历史延迟，扣除已经等待的周期，与预计交接成本比较。预测版采用普通寄存器操作。成对搬运版沿用 Hybrid 调度和双寄存器访存。仅驻留提示版禁止访存换出。Linux 换人计内核调度事件，硬件交接计组内换出与归还。两级未命中列均为整个窗口计数。</p>
+<h2>验证范围</h2><p>每组同一内核和输入，关闭通用指令预取。每批执行 1,550 万条计算窗口指令和 16 次真实工具调用，另外重放通信。校验输入摘要、指令路径、输出、寄存器和记账。这是固定输入单次仿真，不能直接推断线上加速。A、B 两批共享计算窗口。硬件驻留查询通过两条 ISB 包夹的 EL1 读建模，未另计查表端口与电路开销。</p>
+<pre>./run-fs.sh results/balanced --roi --sandbox --workers 16 --jobs 8 --wake-cost
+./run-fs.sh results/workbench --roi --sandbox --workers 16 --jobs 8 --wake-cost</pre>
+<footer><a href="vmt-wake-b/report.html">B 组唤醒消融</a> · <a href="vmt-fetch-b/report.html">B 组独立取指对照</a> · <a href="vmt-fetch-a/report.html">A 组独立取指对照</a></footer></main></html>

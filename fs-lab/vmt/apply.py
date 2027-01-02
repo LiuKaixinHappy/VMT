@@ -63,6 +63,10 @@ def hardware_hooks(ed, root):
     ed.files[o / "group.inc"]=(HERE / "group.inc").read_text()
     ed.before(o / "commit.cc", "        cpu->processInterrupts(cpu->getInterrupts());\n",
               "        groupInterrupt(cpu);\n")
+    ed.files[o / "fetch_history.hh"]=(HERE / "fetch_history.hh").read_text()
+    tagged=root / "src/mem/cache/prefetch/tagged.cc"
+    ed.before(tagged,'#include "mem/cache/prefetch/tagged.hh"', '#include <cstdlib>\n#include "cpu/o3/fetch_history.hh"\n')
+    ed.after(tagged,'    Addr blkAddr = blockAddress(pfi.getAddr());\n',(HERE/"history.inc").read_text())
     ed.files[o / "transfer.hh"]=(HERE / "transfer.hh").read_text()
     ed.files[o / "benefit.hh"]=(HERE / "benefit.hh").read_text()
     arm=root / "src/arch/arm"

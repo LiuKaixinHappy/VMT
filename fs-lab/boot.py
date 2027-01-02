@@ -37,6 +37,10 @@ s.workload = ArmFsLinux(object_file=os.path.abspath(a.kernel),
     command_line='console=ttyAMA0 earlycon=pl011,0x1c090000 rdinit=/init nokaslr '
     'maxcpus=1 loglevel=5 panic=-1 random.trust_cpu=on '
     f'agent_workers={a.workers} agent_mode={a.mode} agent_scale={a.scale}')
+if 'VMT_WAKE' in os.environ:
+    mode=int(os.environ['VMT_WAKE'])
+    assert mode in (0,1,2)
+    s.workload.command_line = str(s.workload.command_line) + f' vmt_wake={mode}'
 if os.getenv('VMT_FS_RMS'):
     s.workload.command_line = str(s.workload.command_line) + ' mem=511M'
 if a.bootloader:
@@ -72,6 +76,15 @@ def l1():
                  response_latency=1,mshrs=16,tgts_per_mshr=12,write_buffers=16)
 s.icache = l1()
 s.dcache = l1()
+if 'VMT_FETCH_SLOTS' in os.environ:
+    slots=int(os.environ['VMT_FETCH_SLOTS'])
+    assert slots in (0,1,8,16)
+    print('FETCH_SLOTS',slots,flush=True)
+    # History emits only physical RAM lines already observed by the I-cache.
+    # Page extent here only controls the physical prefetch queue filter.
+    s.icache.prefetcher=TaggedPrefetcher(on_data=False,degree=2,
+        latency=2,cache_snoop=True,prefetch_on_access=True,
+        prefetch_on_pf_hit=False,page_bytes='512MiB' if slots else '4KiB')
 if a.variant.startswith('K'):
     if not a.switch_pc:
         raise ValueError('KCC needs the linked cpu_switch_to PC')

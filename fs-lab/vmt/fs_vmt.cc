@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include <cstdlib>
+#include "cpu/o3/fetch_history.hh"
 #include "cpu/o3/transfer.hh"
 #include "cpu/o3/benefit.hh"
 #include <string>
@@ -66,10 +67,17 @@ FsVmt::Stats::Stats(CPU *cpu) :
     ADD_STAT(responseCycles, statistics::units::Cycle::get(), "Cumulative triggering load latency")
 {}
 
+static CPU *fetchCpu=nullptr;
+uint64_t fetchContext()
+{
+    return fetchCpu ? fetchCpu->readMiscRegNoEffect(ArmISA::MISCREG_TTBR0_EL1,0) : 0;
+}
+
 FsVmt::FsVmt(CPU *c, const BaseO3CPUParams &p) :
     cpu(c), table(p.fsVmtContexts), threshold(p.fsVmtThreshold),
     cooldown(p.fsVmtCooldown), stats(c)
 {
+    if (std::getenv("VMT_FETCH_SLOTS")) fetchCpu=c;
     if (auto mode=std::getenv("VMT_FS_POLICY"); mode && enabled() && rmsMode) {
         const std::string name(mode);
         packOps=name=="pair" || name=="woven";
@@ -170,7 +178,13 @@ FsVmt::retire(const DynInstPtr &inst)
         const auto op=uint32_t(inst->staticInst->getEMI());
         if (op==0xaa1fa000) {
             auto token=cpu->getArchReg(ArmISA::int_reg::x(0),tid);
-            if ((token>>48)==0x564d) {
+            if ((token>>48)==0x564e) {
+                const uint32_t src=(token>>22)&0x3fffff;
+                const uint32_t dst=token&0x3fffff;
+                const bool resident=table.find(src) || table.find(dst);
+                cpu->setArchReg(ArmISA::int_reg::x(0),resident,tid);
+                std::cout<<"WAKE_LOOKUP "<<src<<" "<<dst<<" "<<resident<<std::endl;
+            } else if ((token>>48)==0x564d) {
                 accountOwner=uint32_t(token);
                 auto value=ledger.read(accountOwner);
                 cpu->setArchReg(ArmISA::int_reg::x(0),value,tid);

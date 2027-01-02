@@ -1,5 +1,7 @@
 # 跨进程 VMT · gem5 ARM O3
 
+[唤醒与驻留实验结论](docs/vmt-wake.md) · [A/B 加速比与归因](docs/vmt-wake.html) · [B 组明细](docs/vmt-wake-cost-b/report.html)
+
 [寄存器交接成本实验](docs/vmt-transfer.md) · [B 组交接报告](docs/vmt-transfer-b/report.html) · [A 组交接报告](docs/vmt-transfer-a/report.html)
 
 [切换成本预测与收益分析](docs/vmt-next.md) · [B 组新实验](docs/vmt-next-b/report.html) · [关闭访存换出对照](docs/vmt-control-b/report.html)
