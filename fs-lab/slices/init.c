@@ -13,6 +13,9 @@ static struct detail {
     U pid, start, first, voluntary, involuntary;
 #ifdef TOOL_DIALOGUE
     U calls, payload;
+#ifdef SANDBOX_TOOLS
+    U tool, channel, source, bytes, hash;
+#endif
 #endif
 } *details;
 static int slot, phase;
@@ -150,7 +153,25 @@ static void child_exit(int sig)
 int main(int argc,char **argv)
 {
     char selected[32];
+#ifdef SANDBOX_TOOLS
+    if (argc==2 && !strcmp(argv[1],"--reference")) {
+        workers=16;
+        ctl=calloc(1,sizeof *ctl);
+        details=calloc(workers,sizeof *details);
+        is_child=1;
+        for (slot=0;slot<workers;slot++) {
+            channel=slot%3;
+            run_tool();
+            struct detail r=details[slot];
+            printf("TOOL_RESULT %d %lu %lu %lu %lu %lu\n",slot,r.tool,r.channel,r.source,r.bytes,r.hash);
+        }
+        return 0;
+    }
+#endif
     options(argc,argv,selected);
+#ifdef SANDBOX_TOOLS
+    loopback();
+#endif
     name="slice";
     setbuf(stdout,NULL);
     printf("SLICE_BOOT %d\n",workers);
@@ -181,6 +202,9 @@ int main(int argc,char **argv)
         REQUIRE(WIFEXITED(status) && WEXITSTATUS(status)==0);
         struct detail r=details[i];
 #ifdef TOOL_DIALOGUE
+#ifdef SANDBOX_TOOLS
+        printf("TOOL_RESULT %d %lu %lu %lu %lu %lu\n",i,r.tool,r.channel,r.source,r.bytes,r.hash);
+#endif
         printf("TOOL_DONE %d %lu %lu\n",i,r.calls,r.payload);
 #endif
         printf("SLICE_TASK %d %lu %lu %lu %lu %lu\n",i,r.pid,r.start,r.first,

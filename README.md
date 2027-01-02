@@ -1,5 +1,7 @@
 # 跨进程 VMT · gem5 ARM O3
 
+[新版沙箱负载与分层抽样](sandbox/README.md) · [两批共 18 组对照报告](docs/sandbox.html)
+
 [统一负载对照实验 · SWE-bench 计算与工具进程通信](docs/fs-agent.md) · [九组实测报告](docs/rms-agent/report.html)
 
 > **新版跨进程硬件调度**　[物理 RMS、非队首切换、回滚和 EEVDF 记账](docs/fs-rms.md) · [SWE-bench 16 条切片](swe16/README.md)。运行 `./run-fs.sh tests/ksim --roi --rms --only chase --only mixed --workers 16 --jobs 9`。

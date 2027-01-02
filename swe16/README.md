@@ -1,5 +1,7 @@
 # SWE-bench Verified · 16 条 pytest 收集阶段切片
 
+[新版沙箱负载与分层抽样](../sandbox/README.md) · [两批共 18 组对照报告](../docs/sandbox.html)
+
 [统一负载对照实验 · SWE-bench 计算与工具进程通信](../docs/fs-agent.md)
 
 每个进程从一个独立任务的目标测试文件开始，执行 20,000,000 条 AArch64 用户指令。整批为 320,000,000 条。每条来自真实 agent 的一条 pytest 命令。发布的轨迹只有对话、命令和观察结果，机器指令由本实验在 Linux ARM64 环境重新采集。

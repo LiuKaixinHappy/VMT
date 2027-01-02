@@ -19,8 +19,10 @@ def pack(program, busybox=None, agent_source=None, extra=None):
     add('dev/console',0o20600,major=5,minor=1)
     add('dev/null',0o20666,major=1,minor=3)
     if extra is not None:
+        if any(name.startswith('lib/') for name in extra):
+            add('lib',0o40755)
         for name,data in extra.items():
-            add(name,0o100444,data)
+            add(name,0o100755 if name.startswith(('bin/','lib/')) else 0o100444,data)
     elif busybox[18:20] != b'\xb7\x00':
         raise ValueError("busybox must be Arm64")
     else:

@@ -1,5 +1,7 @@
 # 用同一份 SWE-bench 输入比较 EEVDF、VMT 和 KCC
 
+[新版沙箱负载与分层抽样](../sandbox/README.md) · [两批共 18 组对照报告](../docs/sandbox.html)
+
 ## 负载是什么
 
 从 [16 条 SWE-bench Verified 轨迹](../swe16/README.md)各取一个任务。启动 16 个工作进程，每个进程有一个独立的工具进程。每对进程使用两条单向 Linux 管道。工具进程只由 Linux 调度，不加入 VMT 的候选队列。

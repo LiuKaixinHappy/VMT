@@ -6,6 +6,7 @@ FS=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(FS.parent/'runner'),str(FS)]
 import ksim
 from rms_events import rms_events
+from live import attach_live, verify_live, TOOLS, CHANNELS
 from workloads import load_suite, check_elf, require
 from initramfs import pack
 from suite import validate, VARIANTS, digest
@@ -58,7 +59,7 @@ def attach_dialogue(root,batch):
         r['ipc']=raw
 
 def archive(batch,group=False):
-    files,ids={},{}
+    files,ids=dict(batch[0].get('assets',{})),{}
     if group: files["group"]=b"1"
     memory=0
     for i,row in enumerate(batch):
@@ -92,7 +93,7 @@ def archive(batch,group=False):
         files['job'+str(i)]=struct.pack('<'+'Q'*len(fields),*fields)
     require(sum(map(len,files.values())) < 128*1024**2,'initrd too large for 512 MiB FS')
     program='tool-init' if 'ipc' in batch[0] else 'slice-init'
-    return pack((FS/'runtime'/program).read_bytes(),extra=files)
+    return pack(batch[0].get('guest') or (FS/'runtime'/program).read_bytes(),extra=files)
 
 
 def hardware_events(log,pids,variant):
@@ -229,6 +230,12 @@ def measured(folder,variant,jobs):
     signature=[[r[k] for k in ('worker','start','first','last','insts','path')] for r in info]
     if 'dialogue' in jobs[0]:
         signature.extend([[r['calls'],r['payload'],r['dialogueSha256']] for r in info])
+    if 'live' in jobs[0]:
+        actual=records(terminal,'TOOL_RESULT',6)
+        verify_live(actual,jobs,info)
+        signature.extend(actual)
+    else:
+        require('TOOL_RESULT' not in terminal,'unverified tool results')
     obs=dict(name='slice',workers=n,units=sum(x['insts'] for x in info),
              checksum=hashlib.sha256(json.dumps(signature).encode()).hexdigest(),
              voluntary=sum(x['voluntary'] for x in info),involuntary=sum(x['involuntary'] for x in info),
@@ -240,6 +247,9 @@ def measured(folder,variant,jobs):
         require(row['rmsStreams']==row['hwSwaps'], 'unmatched physical transfers')
     if 'dialogue' in jobs[0]:
         row.update(toolCalls=sum(r['calls'] for r in info),toolBytes=sum(r['payload'] for r in info))
+    if 'live' in jobs[0]:
+        row.update(liveCalls=len(info),sourceBytes=sum(r['sourceBytes'] for r in info),
+                   liveBytes=sum(16+r['resultBytes'] for r in info))
     return row,info
 
 def write_json(file,data):
@@ -287,6 +297,7 @@ def runtime(lab):
     (lab/'boot.arm64').write_bytes((rt/'boot.arm64').read_bytes())
 
 def run(args):
+    if args.sandbox: args.dialogue=args.rms=True
     if args.rms: args.hw_group=True
     if args.verify:
         out=args.verify.resolve(strict=True)
@@ -299,6 +310,7 @@ def run(args):
                   args.end_hits,args.start_at_entry)
     require(args.dialogue or not (args.inputs/'dialogue.json').exists(),
             'input contains tool exchanges, include --dialogue --rms to time them')
+    require(args.sandbox or not (args.inputs/'tools/reference').exists(),'use --sandbox to execute real tools')
     if args.only:
         require(all(k in plan for k in args.only),'unknown --only name. Choices: '+str(list(plan)))
         plan={k:plan[k] for k in args.only}
@@ -329,9 +341,12 @@ def run(args):
                 require(args.rms,'use --rms for matched dialogue experiments')
                 attach_dialogue(args.inputs,batch)
                 label='pytest + tool IPC'
+            if args.sandbox:
+                attach_live(args.inputs,batch)
+                label='SWE16 · pytest + live tools + IPC'
             cpio=archive(batch,args.hw_group)
             (lab/'init.cpio').write_bytes(cpio)
-            jobs=[{k:r[k] for k in ('label','sha256','ksim','expected_insts','expected_path','dialogue') if k in r} for r in batch]
+            jobs=[{k:r[k] for k in ('label','sha256','ksim','expected_insts','expected_path','dialogue','live') if k in r} for r in batch]
             meta['cases'][key]=dict(label=label,jobs=jobs,initrd=hashlib.sha256(cpio).hexdigest())
             write_json(out/'experiment.json',meta)
             print(key,label,flush=True)
@@ -360,6 +375,7 @@ def main():
     p.add_argument('--verify',type=Path,help='recheck an existing output directory without Docker')
     p.add_argument('--rms',action='store_true',help='enable hardware group with physical register store and O3 injection')
     p.add_argument('--hw-group',action='store_true',help='trusted bounded EL0 snapshots only')
+    p.add_argument('--sandbox',action='store_true',help='trusted ARM64 sandbox image with live tools, implies --dialogue --rms')
     p.add_argument('--dialogue',action='store_true',help='include recorded tool IPC in the timed region')
     p.add_argument('--roi',action='store_true')
     p.add_argument('--workers',type=int,default=16)
@@ -478,23 +494,38 @@ const get=(s,v)=>""")
         panel=[]
         for key,case in cases.items():
             base=next(r for r in rows if r['variant']=='B0' and r['name']==key)
-            panel.append(f"""<div class="panel box"><h3>{escape(key)} · 九组共用一份只读输入</h3>
+            if 'liveCalls' in base:
+                panel.append(f"""<div class="panel box"><h3>{escape(key)} · 同一份镜像，九组校验通过</h3>
+<p>全批执行 {base['units']:,} 条 pytest 计算指令，另有 {base['liveCalls']} 次真实工具调用。工作进程完成各自切片后发起请求，工具进程读取共 {base['sourceBytes']:,} 字节源码，在 tmpfs 上新建并编辑副本。八次 sed、四次 grep、两次 Git 差异检查和两次 TinyCC 编译均以独立子进程执行。返回内容和 ARM64 原生参考结果逐项比对长度和摘要。真实调用的请求及回包共 {base['liveBytes']:,} 字节。</p>
+<p>随后重放 {base['toolCalls']:,} 轮记录的通信，共 {base['toolBytes']:,} 字节。通信走 Linux 管道、本机 TCP 或共享内存配合 futex。表内分别列出计算任务与通信轨迹，二者可来自不同项目。命令文本仅作为数据。未测外网、模型推理和物理磁盘等待。计时覆盖计算、工具执行与通信，VMT 只接管计算窗口，KCC 可作用于全程。</p>
+<p>启动镜像 SHA-256</p><pre>{escape(case['initrd'])}</pre></div>""")
+            else:
+                panel.append(f"""<div class="panel box"><h3>{escape(key)} · 九组共用一份只读输入</h3>
 <p>{len(case['jobs'])} 个工作进程执行共 {base['units']:,} 条 pytest 快照指令。每个进程完成计算后，向独立工具进程发送记录的命令，再阻塞读取记录的返回内容。全批共 {base['toolCalls']:,} 轮、双向 {base['toolBytes']:,} 字节。每组均已通过独立路径、通信轮次和字节校验。</p>
 <p>包含 Linux 管道、调度、同步和收发校验。VMT 在计算窗口内工作，KCC 可覆盖整个计时区间。工具侧只重放通信，未执行命令或模拟模型推理、外网延迟。不同任务的计算和通信可交叠。</p>
 <p>启动镜像 SHA-256</p><pre>{escape(case['initrd'])}</pre></div>""")
             cells=[]
             for job in case['jobs']:
                 spec=job['dialogue']
-                cells.append(f"<tr><td>{escape(job['label'])}</td><td>{job['expected_insts']:,}</td>"
+                if 'live' in job:
+                    kind,ch,size,count,digest=job['live']
+                    extra=f"<td>{TOOLS[kind]}</td><td>{CHANNELS[ch]}</td><td>{escape(spec.get('trace',job['label'].removesuffix('.elf')))}</td>"
+                    heads='<th>工具</th><th>通道</th><th>通信轨迹</th>'
+                else:
+                    extra=heads=''
+                cells.append(f"<tr><td>{escape(job['label'])}</td><td>{job['expected_insts']:,}</td>{extra}"
                              f"<td>{spec['calls']:,}</td><td>{spec['payload']:,}</td></tr>")
             panel.append('<details class="panel"><summary>查看逐任务工作量</summary>'
                          '<div class="scroller"><table><thead><tr><th>任务</th><th>计算指令</th>'
-                         '<th>通信轮次</th><th>双向字节</th></tr></thead><tbody>'
+                         +heads+'<th>重放轮次</th><th>重放字节</th></tr></thead><tbody>'
                          +''.join(cells)+'</tbody></table></div></details>')
         target='<div class="callout" id="reading"></div>'
         template=template.replace(target,target+''.join(panel))
         template=template.replace('负值表示用时缩短。','负值表示用时缩短。固定工作量包含计算和双向管道通信。')
         template=template.replace('每批 '+str(meta['workers'])+' 个独立 Linux 进程。单文件会创建多个副本，混合队列按清单顺序循环。','每个任务各有一对 Linux 工作进程与工具进程。')
+    if 'liveCalls' in rows[0]:
+        template=template.replace('SWE-bench · pytest 计算与工具通信','SWE-bench · 计算、工具执行与进程通信')
+        template=template.replace('计算和双向管道通信','计算、工具子进程与三类进程通信')
     data=dict(rows=rows,scenarios=list(cases),variants=VARIANTS,labels=names,meta=meta)
     payload=json.dumps(data,ensure_ascii=False).replace('<','\\u003c')
     (out/'report.html').write_text(template.replace('@@DATA@@',payload),encoding='utf8')

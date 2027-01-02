@@ -1,0 +1,198 @@
+{
+  "all": {
+    "tasks": 500,
+    "actions": 31529,
+    "projects": {
+      "astropy__astropy": 22,
+      "django__django": 231,
+      "matplotlib__matplotlib": 34,
+      "mwaskom__seaborn": 2,
+      "pallets__flask": 1,
+      "psf__requests": 8,
+      "pydata__xarray": 22,
+      "pylint-dev__pylint": 10,
+      "pytest-dev__pytest": 19,
+      "scikit-learn__scikit-learn": 32,
+      "sphinx-doc__sphinx": 44,
+      "sympy__sympy": 75
+    },
+    "categories": {
+      "search": 5385,
+      "view": 18819,
+      "python": 4612,
+      "test": 661,
+      "git": 713,
+      "other": 1335,
+      "build": 4
+    },
+    "turns": [
+      19,
+      45,
+      126
+    ],
+    "commandBytes": [
+      26,
+      54,
+      643
+    ],
+    "responseBytes": [
+      45,
+      291,
+      1665
+    ]
+  },
+  "training": {
+    "tasks": 400,
+    "actions": 25427,
+    "projects": {
+      "django__django": 185,
+      "pydata__xarray": 20,
+      "sympy__sympy": 55,
+      "astropy__astropy": 17,
+      "scikit-learn__scikit-learn": 26,
+      "sphinx-doc__sphinx": 34,
+      "matplotlib__matplotlib": 29,
+      "pytest-dev__pytest": 17,
+      "mwaskom__seaborn": 2,
+      "pylint-dev__pylint": 7,
+      "psf__requests": 7,
+      "pallets__flask": 1
+    },
+    "categories": {
+      "view": 15285,
+      "search": 4299,
+      "git": 565,
+      "python": 3630,
+      "test": 528,
+      "other": 1116,
+      "build": 4
+    },
+    "turns": [
+      17,
+      45,
+      130
+    ],
+    "commandBytes": [
+      26,
+      54,
+      643
+    ],
+    "responseBytes": [
+      45,
+      285,
+      1645
+    ]
+  },
+  "heldout": {
+    "tasks": 100,
+    "actions": 6102,
+    "projects": {
+      "sympy__sympy": 20,
+      "pytest-dev__pytest": 2,
+      "django__django": 46,
+      "sphinx-doc__sphinx": 10,
+      "astropy__astropy": 5,
+      "scikit-learn__scikit-learn": 6,
+      "matplotlib__matplotlib": 5,
+      "pylint-dev__pylint": 3,
+      "pydata__xarray": 2,
+      "psf__requests": 1
+    },
+    "categories": {
+      "search": 1086,
+      "view": 3534,
+      "git": 148,
+      "python": 982,
+      "test": 133,
+      "other": 219
+    },
+    "turns": [
+      21,
+      48,
+      120
+    ],
+    "commandBytes": [
+      25,
+      55,
+      640
+    ],
+    "responseBytes": [
+      45,
+      332,
+      1734
+    ]
+  },
+  "original": {
+    "tasks": 16,
+    "actions": 183,
+    "projects": {
+      "sympy__sympy": 5,
+      "pydata__xarray": 4,
+      "astropy__astropy": 1,
+      "pytest-dev__pytest": 2,
+      "matplotlib__matplotlib": 1,
+      "sphinx-doc__sphinx": 2,
+      "scikit-learn__scikit-learn": 1
+    },
+    "categories": {
+      "test": 48,
+      "python": 57,
+      "view": 64,
+      "search": 7,
+      "other": 6,
+      "git": 1
+    },
+    "turns": [
+      5,
+      14,
+      16
+    ],
+    "commandBytes": [
+      26,
+      63,
+      871
+    ],
+    "responseBytes": [
+      45,
+      411,
+      2209
+    ]
+  },
+  "balanced": {
+    "tasks": 16,
+    "actions": 1038,
+    "projects": {
+      "django__django": 8,
+      "pydata__xarray": 1,
+      "sympy__sympy": 2,
+      "astropy__astropy": 1,
+      "scikit-learn__scikit-learn": 1,
+      "sphinx-doc__sphinx": 1,
+      "matplotlib__matplotlib": 1,
+      "pytest-dev__pytest": 1
+    },
+    "categories": {
+      "search": 198,
+      "view": 634,
+      "python": 122,
+      "other": 43,
+      "git": 23,
+      "test": 18
+    },
+    "turns": [
+      18,
+      45,
+      130
+    ],
+    "commandBytes": [
+      27,
+      56,
+      753
+    ],
+    "responseBytes": [
+      45,
+      281,
+      1663
+    ]
+  }
+}
