@@ -71,10 +71,16 @@ def hardware_events(log,pids,variant):
     remaining=[]
     interrupts={}
     parked={}
+    yields=0
     parks=0
     irqs=0
     early=0
     for line in log.splitlines():
+        if line.startswith('GROUP_YIELD '):
+            a,_=map(int,line.split()[1:])
+            require(a in pids and parked and variant.startswith('V'),'unexpected ownership conflict')
+            yields+=1
+            continue
         if line.startswith('GROUP_PARK '):
             a,b,_=map(int,line.split()[1:])
             require(a in interrupts and interrupts[a][0]==b and a not in parked,
@@ -137,7 +143,7 @@ def hardware_events(log,pids,variant):
         # 2 GHz O3 is checked by validate(). Use nearest rank.
         return sorted(ticks)[(len(ticks)-1)//2]/500 if ticks else 0
     return dict(hwSwaps=swaps,hwMisses=len(seen),hwReturns=len(seen),
-                hwBeforeReturn=early,hwParks=parks,hwIrqs=irqs,hwSaveP50=median_cycles(latencies),
+                hwBeforeReturn=early,hwParks=parks,hwYields=yields,hwIrqs=irqs,hwSaveP50=median_cycles(latencies),
                 hwRemainingP50=median_cycles(remaining),
                 hwMarginP50=median_cycles([returns_at[i]-t for i,t in swaps_at.items()]))
 
@@ -324,6 +330,7 @@ $('lead').textContent=data.meta.workers+' 个进程 · '+sc.length+' 批切片 �
     template=template.replace('Agent 沙箱，增加虚拟上下文能快多少？','切片重放 · EEVDF、VMT 与 KCC').replace(
         '八项','全部负载').replace('不含 grep 子进程','只覆盖起点放行后至结束处理的区间')
     if meta.get('hw_group'):
+        template=template.replace('切片重放 · EEVDF、VMT 与 KCC','组内硬件调度 · EEVDF、VMT 与 KCC')
         replace_block('<article><h3>V ·','<article><h3>K ·',"""
 <article><h3>V · 受限跨进程 VMT 原型</h3><p>EEVDF 决定谁进入执行窗口。窗口内由模拟硬件在就绪且驻留的独立地址空间间轮转。V4 含当前执行者，最多另有三个候选。所有配置都经相同入口恢复初始现场。</p></article>
 """)
@@ -331,14 +338,15 @@ $('lead').textContent=data.meta.workers+' 个进程 · '+sc.length+' 批切片 �
 <div class="panel box"><h3>进程 A 等待数据时，谁运行？</h3>
 <ol><li>L2 读未命中按物理行匹配，标签延迟加三周期后通知。触发读到达 ROB 队首仍未完成时，轮转队列跳过未就绪、非驻留和已完成的进程。没有候选就继续等。</li>
 <li>硬件撤销该读及更年轻指令。原请求继续。A 通过用户态保存序列写入自己的私有页，屏障后硬件切换 TTBR0 和 TTBR1，B 通过恢复序列加载现场。整个过程占用真实 O3 和缓存资源。</li>
-<li>B 完成时先归还 Linux 所有者。已完成的进程以后被 EEVDF 选中时直接走结束处理。内核记账仍归原所有者。IRQ 时先恢复原任务页表，原任务直接返回时续跑。IRQ 触发调度时保留交接状态，等 Linux 再次选中原任务时恢复。遇到借用冲突或同步异常则中止。</li></ol>
+<li>B 完成时先归还 Linux 所有者。已完成的进程以后被 EEVDF 选中时直接走结束处理。内核记账仍归原所有者。IRQ 时先恢复原任务页表，原任务直接返回时续跑。IRQ 触发调度时保留交接状态，等 Linux 再次选中原任务时恢复。被借用进程在原任务挂起期间获调度时，在入口调用 sched_yield 后重试。切片内发生同步异常则中止。</li></ol>
 <p>限可信、无系统调用、固定 TLS 的短切片。尚无论文的受保护 RMS、按脏位选择寄存器、译码后注入、推测切换和重叠恢复。当前现场布局为 800 B，TLS 固定，使用用户态映射和屏障。速度仅代表此原型。</p></div>
 """)
         replace_block("$('reading').innerHTML=", "$('scene').innerHTML=", """
-$('reading').innerHTML=V.variant+' 触发 '+fmt(V.hwMisses)+' 次访存换出，含归还共 '+fmt(V.hwSwaps)+' 次硬件交接，专用调度异常 '+fmt(V.requests)+' 次。硬件交接和 Linux 切换分别计数。';
+$('reading').innerHTML='最快 VMT 配置 '+V.variant+' 触发 '+fmt(V.hwMisses)+' 次访存换出，含归还共 '+fmt(V.hwSwaps)+' 次硬件交接，专用调度异常 '+fmt(V.requests)+' 次。硬件交接和 Linux 切换分别计数。'+(V.hwSwaps?'':'该配置没有触发硬件交接。')+' '+K.variant+' 提前返回 '+fmt(K.kccForwarded)+' 个恢复读包。';
 """)
         replace_block(" block(['requests'", " block(['kccSaveComplete'", """
- block(['hwMisses','hwReturns','hwSwaps','hwBeforeReturn','hwIrqs','hwParks','hwSaveP50','hwRemainingP50','hwMarginP50','requests','evictions'],['触发换出','原读返回','硬件交接','早于返回','组内 IRQ','挂起','交接 P50','原读 P50','剩余 P50','专用异常','驻留淘汰'],'触发换出只计成功选中候选的读。原读返回按触发请求序号配对。硬件交接包含完成后归还。早于返回指完成页表交接时触发读仍在途，不保证新进程已经执行有效指令。组内 IRQ 只计配对返回的中断。挂起计中断期间因 Linux 调度而暂停的次数。前两项 P50 均从决定换出算起，分别到更换页表和原读返回，单位为周期。剩余 P50 按每次原读返回减交接时刻求中位数，负值表示交接前原读已经返回。交接 P50 未包含新进程恢复阶段。无样本显示 0。专用异常应为零。','V')+
+ block(['committed','l1dDemandMisses','l2DemandMisses','dtlbMisses'],['总提交指令','L1D 需求未命中','L2 需求未命中','数据 TLB 未命中'],'计数包含内核、恢复和测量代码。每个进程的现场页偏移相同，16 份现场可能竞争 8 路 L1D 的同一缓存组。未命中数不能直接折算为停顿周期。')+
+ block(['hwMisses','hwReturns','hwSwaps','hwBeforeReturn','hwIrqs','hwParks','hwYields','hwSaveP50','hwRemainingP50','hwMarginP50','requests','evictions'],['触发换出','原读返回','硬件交接','早于返回','组内 IRQ','挂起','冲突让出','交接 P50','原读 P50','剩余 P50','专用异常','驻留淘汰'],'触发换出只计成功选中候选的读。原读返回按触发请求序号配对。硬件交接包含完成后归还。早于返回指完成页表交接时触发读仍在途，不保证新进程已经执行有效指令。组内 IRQ 只计配对返回的中断。挂起计中断期间因 Linux 调度而暂停的次数。冲突让出是入口调用 sched_yield 的次数，计入总周期。前两项 P50 均从决定换出算起，分别到更换页表和原读返回，单位为周期。剩余 P50 按每次原读返回减交接时刻求中位数，负值表示交接前原读已经返回。交接 P50 未包含新进程恢复阶段。无样本显示 0。专用异常应为零。','V')+
 """)
         template=template.replace("const get=(s,v)=>", """
 if (sc.length>1) for(const v of vs)

@@ -6,7 +6,9 @@ static U frame[512] __attribute__((used,aligned(4096)));
 extern void enter_group(void), save_group(void), restore_group(void);
 asm(
 ".text\n.global save_group,restore_group,enter_group,finished\n.balign 64\n"
-"enter_group: .inst 0xaa00b7ff\n brk #0\n"
+/* Only a borrowed task dispatched while its carrier is parked falls
+ * through the gate. Yield in its own mm, then retry before restoring. */
+"enter_group: .inst 0xaa00b7ff\n mov x8,#124\n svc #0\n b enter_group\n"
 "save_group: msr tpidr_el0,x16\n"
 "adrp x16,frame\n"
 ".irp n,0,2,4,6,8,10,12,14,18,20,22,24,26,28\n"

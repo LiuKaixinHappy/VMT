@@ -96,6 +96,10 @@ def validate(folder, variant, mode, workers, scale, *, slice_observation=None):
             t.update({k:fields[prefix+k] for k in keys})
         t['committed']=fields['system.o3.commitStats0.numInsts']
         t['o3cycles']=fields['system.o3.numCycles']
+        if mode=='slice':
+            t.update(l1dDemandMisses=fields['system.dcache.demandMisses::total'],
+                     l2DemandMisses=fields['system.l2.demandMisses::total'],
+                     dtlbMisses=fields['system.o3.mmu.dtb.misses'])
         check(t['committed']>0 and t['osSwitches']>0,'missing O3 instructions or scheduler markers')
         check(t['requests']==t['accepted']+t['rejected'] and
               t['accepted']==t['switches']+t['retained'] and

@@ -52,6 +52,10 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst)
     }
     if (groupMode && op==0xaa00b7ff) {
         fatal_if(executing || !members.count(sliceOwner),"bad group entry");
+        if (reserved(sliceOwner)) {
+            std::cout<<"GROUP_YIELD "<<sliceOwner<<" "<<curTick()<<std::endl;
+            return 0;
+        }
         auto &m=members.at(sliceOwner);
         if (m.done) return windows.at(sliceOwner).finish;
         executing=sliceOwner;

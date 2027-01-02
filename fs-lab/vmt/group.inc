@@ -37,10 +37,7 @@ void groupDispatch(uint32_t next)
     }
     if (!next) return;
     auto found=parked.find(next);
-    if (found==parked.end()) {
-        fatal_if(reserved(next),"task %u still borrowed by suspended group",next);
-        return;
-    }
+    if (found==parked.end()) return;
     executing=found->second.running;
     selected=found->second.target;
     transferring=found->second.saving;

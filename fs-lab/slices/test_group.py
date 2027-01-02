@@ -14,7 +14,7 @@ class Events(unittest.TestCase):
 
     def test_outstanding(self):
         self.assertEqual(self.parse(), dict(hwMisses=1, hwReturns=1,
-                         hwSwaps=2, hwBeforeReturn=1, hwIrqs=0, hwParks=0, hwSaveP50=0.006, hwRemainingP50=0.016, hwMarginP50=0.01))
+                         hwSwaps=2, hwBeforeReturn=1, hwIrqs=0, hwParks=0, hwYields=0, hwSaveP50=0.006, hwRemainingP50=0.016, hwMarginP50=0.01))
 
     def test_early_response(self):
         a,b,c,d=TRACE.splitlines()
@@ -27,8 +27,9 @@ class Events(unittest.TestCase):
             self.parse(TRACE+"\n"+irq)
 
     def test_park(self):
-        trace=TRACE+"\nHW_IRQ 11 12 141\nGROUP_PARK 11 12 0\nGROUP_RESUME 11 12\nHW_ERET 11 12 180"
+        trace=TRACE+"\nHW_IRQ 11 12 141\nGROUP_PARK 11 12 0\nGROUP_YIELD 12 145\nGROUP_RESUME 11 12\nHW_ERET 11 12 180"
         self.assertEqual(self.parse(trace)['hwParks'],1)
+        self.assertEqual(self.parse(trace)['hwYields'],1)
         with self.assertRaises((ValueError,RuntimeError,SystemExit)):
             self.parse(trace.replace('RESUME 11 12','RESUME 12 11'))
 
