@@ -2,6 +2,11 @@
 // The guest supplies the two instruction sequences and private backing pages.
 namespace {
 SwitchPolicy policy;
+Benefit benefit;
+RegisterCopies copies;
+std::unordered_map<uint64_t,Benefit::Sample> samples;
+Tick transferStart=0;
+unsigned copyHits=0;
 uint32_t transferSource=0;
 bool reuseHint=false;
 uint64_t lastHeld=0;
@@ -75,6 +80,11 @@ Addr changeRoot(CPU *cpu, uint32_t next)
 }
 }
 
+unsigned vmtTlbOwner()
+{
+    return benefit.translation && !inGroupIrq && !transferring ? executing : 0;
+}
+
 // A Linux interrupt must see the carrier task's translation regime.
 // Keep the logical thread and transfer phase frozen through a short IRQ.
 // A context switch parks the binding until this carrier comes back.
@@ -131,6 +141,22 @@ Addr groupCheck(CPU *cpu,const DynInstPtr &inst,FsVmtTable &table,
         auto &old=members.at(executing);
         if (peer.wait || peer.done || peer.root0==old.root0)
             continue;
+        if (benefit.predict) {
+            auto found=samples.find(inst->seqNum);
+            if (found==samples.end()) {
+                const auto &out=frames.at(executing);
+                const auto &in=frames.at(id);
+                auto touched=out.dirty|tentative.older;
+                auto restore=touched|out.written|in.written|initialDiff;
+                restore.set(31);
+                const auto ops=touched.count()+restore.count();
+                const auto sample=benefit.decide(inst->pcState().instAddr(),age,ops,hint);
+                found=samples.emplace(inst->seqNum,sample).first;
+                std::cout<<"VMT_DECIDE "<<inst->seqNum<<" "<<sample.admit
+                         <<" "<<sample.estimate<<" "<<sample.cost<<" "<<ops<<std::endl;
+            }
+            if (!found->second.admit) return 0;
+        }
         if (rmsMode) reuseHint=hint;
         if (tentative.fence) {
             tentative.seq=inst->seqNum;

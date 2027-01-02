@@ -306,6 +306,8 @@ def runtime(lab):
 
 def run(args):
     if args.sandbox: args.dialogue=args.rms=True
+    require(not (args.research and args.control),'choose --research or --control')
+    if args.control or args.research:args.study=True
     if args.study or args.policy!='round':args.rms=True
     require(not args.study or args.policy=='round','--study covers every policy')
     if args.rms: args.hw_group=True
@@ -340,6 +342,8 @@ def run(args):
     with tempfile.TemporaryDirectory(dir=out,prefix='runtime-') as tmp:
         lab=Path(tmp)
         runtime(lab)
+        meta['control']=args.control
+        meta['research']=args.research or args.control
         meta['study']=args.study
         meta['policy']=args.policy
         meta['rms']=args.rms
@@ -383,7 +387,7 @@ def run(args):
             with ThreadPoolExecutor(max_workers=args.jobs) as pool:
                 if args.study:
                     from policy_study import experiments
-                    pairs=experiments()
+                    pairs=experiments(args.research,args.control)
                 else:
                     pairs=[(v,args.policy if v.startswith('V') else 'round') for v in VARIANTS]
                 list(pool.map(simulate,pairs))
@@ -394,7 +398,9 @@ def main():
     p.add_argument('inputs',type=Path,nargs='?')
     p.add_argument('--verify',type=Path,help='recheck an existing output directory without Docker')
     p.add_argument('--study',action='store_true',help='run B0 plus round, pace, reuse and hybrid at V8 and V16')
-    p.add_argument('--policy',choices=('round','pace','reuse','hybrid'),default='round')
+    p.add_argument('--control',action='store_true',help='compare inactive, predict and bounded at V8 and V16')
+    p.add_argument('--research',action='store_true',help='compare Hybrid and four extensions at V8 and V16')
+    p.add_argument('--policy',choices=('round','pace','reuse','hybrid','predict','tlb','regs','combined','inactive','bounded'),default='round')
     p.add_argument('--rms',action='store_true',help='enable hardware group with physical register store and O3 injection')
     p.add_argument('--hw-group',action='store_true',help='trusted bounded EL0 snapshots only')
     p.add_argument('--sandbox',action='store_true',help='trusted ARM64 sandbox image with live tools, implies --dialogue --rms')

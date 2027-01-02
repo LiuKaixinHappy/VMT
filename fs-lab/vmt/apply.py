@@ -63,6 +63,10 @@ def hardware_hooks(ed, root):
     ed.files[o / "group.inc"]=(HERE / "group.inc").read_text()
     ed.before(o / "commit.cc", "        cpu->processInterrupts(cpu->getInterrupts());\n",
               "        groupInterrupt(cpu);\n")
+    ed.files[o / "benefit.hh"]=(HERE / "benefit.hh").read_text()
+    tlb=root / "src/arch/arm/tlb.cc"
+    ed.after(tlb, "namespace gem5\n{\n", "namespace o3 { unsigned vmtTlbOwner(); }\n")
+    ed.before(tlb, '    DPRINTF(TLBVerbose, "Lookup %#x, asn %#x -> %s vmn 0x%x ss %s "', (HERE/"tlb_hint.inc").read_text())
     ed.files[o / "switch_policy.hh"]=(HERE / "switch_policy.hh").read_text()
     ed.files[o / "account.hh"]=(HERE / "account.hh").read_text()
     ed.files[o / "partial.inc"]=(HERE / "partial.inc").read_text()

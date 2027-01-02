@@ -33,6 +33,7 @@ void releaseRms(CPU *cpu,uint32_t id)
     auto slot=(i->second.base-RmsBase)/4096;
     oracle.at(slot).fill(0);
     cpu->system->physProxy.writeBlob(RmsBase+slot*4096,oracle[slot].data(),4096);
+    copies.discard(i->second.base);
     frames.erase(i);
     members.erase(id);
     windows.erase(id);
@@ -99,6 +100,9 @@ class RmsOp final : public StaticInst
 {
     RegId src[1],dst[1];
   public:
+    const Addr image;
+    const unsigned index;
+    const bool fast;
     const Addr pa;
     const unsigned bytes;
     Addr next;
@@ -107,18 +111,30 @@ class RmsOp final : public StaticInst
     void audit() const
     {
         auto *expected=oracle.at((pa-RmsBase)/4096).data()+(pa&4095);
-        if (isStore()) memcpy(expected,observed.data(),bytes);
+        if (isStore()) {
+            memcpy(expected,observed.data(),bytes);
+            if (benefit.registers && index<31) {
+                uint64_t v;
+                memcpy(&v,observed.data(),8);
+                copies.write(image,index,v);
+            }
+        }
         else fatal_if(memcmp(expected,observed.data(),bytes),
                       "RMS payload mismatch batch=%llu pa=%#x",batch,pa);
     }
-    RmsOp(Addr base,unsigned n,bool load,Addr npc)
-      : StaticInst(load?"rms_ld":"rms_st",load?MemReadOp:MemWriteOp),
-        pa(base+offsetOf(n)),bytes(n<VecStart?8:16),next(npc),batch(serial)
+    RmsOp(Addr base,unsigned n,bool load,Addr npc,bool cached,uint64_t value)
+      : StaticInst(cached?"rms_copy":load?"rms_ld":"rms_st",
+                   cached?IntAluOp:load?MemReadOp:MemWriteOp),
+        image(base),index(n),fast(cached),pa(base+offsetOf(n)),
+        bytes(n<VecStart?8:16),next(npc),batch(serial)
     {
         setRegIdxArrays(reinterpret_cast<RegIdArrayPtr>(&RmsOp::src),
                         reinterpret_cast<RegIdArrayPtr>(&RmsOp::dst));
         _size=4;
-        flags[load?IsLoad:IsStore]=true;
+        if (fast) {
+            flags[IsInteger]=true;
+            memcpy(observed.data(),&value,8);
+        } else flags[load?IsLoad:IsStore]=true;
         auto reg=slotReg(n);
         if (load) {
             dst[0]=reg;
@@ -132,8 +148,15 @@ class RmsOp final : public StaticInst
     std::string generateDisassembly(Addr,const loader::SymbolTable*) const override
     { return mnemonic; }
     void advancePC(PCStateBase &pc) const override { pc.set(next); }
-    Fault execute(ExecContext*,trace::InstRecord*) const override
-    { panic("RMS requires timing O3"); }
+    Fault execute(ExecContext *xc,trace::InstRecord*) const override
+    {
+        panic_if(!fast,"RMS requires timing O3");
+        uint64_t value;
+        memcpy(&value,observed.data(),8);
+        xc->setRegOperand(this,0,value);
+        if (batch==serial) lastRestore=curTick();
+        return NoFault;
+    }
     Fault initiateAcc(ExecContext *xc,trace::InstRecord*) const override
     {
         const std::vector<bool> mask(bytes,true);
@@ -208,13 +231,18 @@ Addr emitRms(CPU *cpu,uint32_t from,uint32_t to,Addr resume,bool full)
     if (full) loads.set();
     loads.set(31);
     if (!tentative.fence) transferState(cpu,from,to);
+    transferStart=curTick();
+    copyHits=0;
     transferSource=from;
     ++serial;
     firstIssue=lastRestore=0;
     const auto count=stores.count()+loads.count();
     auto append=[&](Addr base,unsigned i,bool load){
         Addr next=stream.size()+1==count?resume:StreamPc+4*(stream.size()+1);
-        stream.push_back(new RmsOp(base,i,load,next));
+        uint64_t word=0;
+        bool hit=benefit.registers && load && i<31 && copies.read(base,i,word);
+        copyHits+=hit;
+        stream.push_back(new RmsOp(base,i,load,next,hit,word));
     };
     for (unsigned i=0;i<NReg;i++)
         if (stores[i]) append(frames.at(from).base,i,false);

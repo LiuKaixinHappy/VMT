@@ -1,5 +1,7 @@
 # 跨进程 VMT · gem5 ARM O3
 
+[切换成本预测与收益分析](docs/vmt-next.md) · [B 组新实验](docs/vmt-next-b/report.html) · [关闭访存换出对照](docs/vmt-control-b/report.html)
+
 [跨进程 VMT 调度器优化与消融实验](docs/vmt-policy.md) · [B 组报告](docs/vmt-policy-b/report.html)
 
 [新版沙箱负载与分层抽样](sandbox/README.md) · [两批共 18 组对照报告](docs/sandbox.html)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include <cstdlib>
+#include "cpu/o3/benefit.hh"
 #include <string>
 #include "cpu/o3/switch_policy.hh"
 #include <deque>
@@ -68,8 +69,15 @@ FsVmt::FsVmt(CPU *c, const BaseO3CPUParams &p) :
 {
     if (auto mode=std::getenv("VMT_FS_POLICY"); mode && enabled() && rmsMode) {
         const std::string name(mode);
-        policy.pace=(name=="pace" || name=="hybrid");
-        policy.reuse=(name=="reuse" || name=="hybrid");
+        benefit.inactive=name=="inactive";
+        benefit.bounded=name=="bounded";
+        benefit.predict=benefit.bounded || name=="predict" || name=="combined";
+        benefit.translation=name=="tlb" || name=="combined";
+        benefit.registers=name=="regs" || name=="combined";
+        const bool hybrid=benefit.inactive || name=="hybrid" || benefit.predict ||
+                          benefit.translation || benefit.registers;
+        policy.pace=(name=="pace" || hybrid);
+        policy.reuse=(name=="reuse" || hybrid);
         fatal_if(name!="round" && !policy.pace && !policy.reuse,"invalid FS switch policy");
         std::cout<<"VMT_POLICY "<<name<<std::endl;
     }
@@ -204,6 +212,18 @@ FsVmt::response(const DynInstPtr &inst, const void *req)
     const auto it = loads.find(inst->seqNum);
     if (it == loads.end() || it->second.sender != req)
         return;
+    if (benefit.predict) {
+        auto record=samples.find(inst->seqNum);
+        if (record!=samples.end()) {
+            auto sample=record->second;
+            auto total=uint64_t(cpu->curCycle())-it->second.start;
+            benefit.response(sample.index,std::min<uint64_t>(total,255));
+            std::cout<<"VMT_FEEDBACK "<<inst->seqNum<<" "<<sample.admit<<" "
+                     <<sample.estimate<<" "<<sample.cost<<" "
+                     <<(total>sample.age?total-sample.age:0)<<std::endl;
+            samples.erase(record);
+        }
+    }
     if (it->second.trapped) {
         ++stats.responses;
         stats.responseCycles += uint64_t(cpu->curCycle()) - it->second.start;
@@ -215,7 +235,7 @@ FsVmt::response(const DynInstPtr &inst, const void *req)
 Addr
 FsVmt::exchange(const DynInstPtr &inst)
 {
-    if (!groupMode || !tracking() || !inst->isLoad() || inst->isExecuted() ||
+    if (benefit.inactive || !groupMode || !tracking() || !inst->isLoad() || inst->isExecuted() ||
         inst->readyToCommit() || inst->isSquashed() || inst->getFault()!=NoFault)
         return 0;
     auto it=loads.find(inst->seqNum);
