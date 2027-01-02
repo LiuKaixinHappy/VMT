@@ -1,5 +1,7 @@
 # FS 下的 EEVDF 协同 VMT
 
+> **新版跨进程硬件调度**　[物理 RMS、非队首切换、回滚和 EEVDF 记账](../../docs/fs-rms.md) · [SWE-bench 16 条切片](../../swe16/README.md)。运行 `./run-fs.sh tests/ksim --roi --rms --only chase --only mixed --workers 16 --jobs 9`。
+
 > **组内硬件调度原型**　[复测与适用限制](../../docs/fs-group.md)。使用 `--hw-group` 启用。下文未带此参数的 VMT 实验保留旧版内核重选路径。
 
 本目录实现一个**由长延迟访存触发、Linux 决定是否切换的单物理槽 VMT 变体**。目标是度量硬件发出一次提前调度请求后，跨进程工作是否能抵消异常、清流水线、调度、地址空间切换和重放等开销。该实验不等价于原论文的多物理槽 SMT，也不能给出单周期硬件线程替换的收益。结果可能为负。

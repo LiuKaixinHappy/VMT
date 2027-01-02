@@ -1,0 +1,687 @@
+{
+  "planned": 2,
+  "workers": 16,
+  "image": "vmt-runtime:python3.12.13-arm64-57cd7c3a7a27",
+  "argv": [
+    "tests/ksim",
+    "--roi",
+    "--rms",
+    "--only",
+    "chase",
+    "--only",
+    "mixed",
+    "--workers",
+    "16",
+    "--jobs",
+    "9"
+  ],
+  "cases": {
+    "S001": {
+      "label": "chase",
+      "jobs": [
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        }
+      ],
+      "initrd": "cfb372dc04c0da93e275006d80fbdcee1610835ffd3ac96aff7b5c0c6be44c4e"
+    },
+    "S002": {
+      "label": "mixed",
+      "jobs": [
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "pc.elf",
+          "sha256": "015434c5080f544016678b0fc2703aadc30997b808afad670e3d18d7d0525353",
+          "ksim": {
+            "window": [
+              4199024,
+              0,
+              4199040,
+              97,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 292
+        },
+        {
+          "label": "count.elf",
+          "sha256": "015434c5080f544016678b0fc2703aadc30997b808afad670e3d18d7d0525353",
+          "ksim": {
+            "window": [
+              4199024,
+              385,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 385
+        },
+        {
+          "label": "saved.elf",
+          "sha256": "c730210aeb97ae784f3c03606880fe876dc579d58c64b34efe84b18e69b9b17b",
+          "ksim": {
+            "window": [
+              4199024,
+              0,
+              0,
+              0,
+              0
+            ],
+            "maps": [
+              20480,
+              545766264832,
+              80
+            ],
+            "regs": [
+              0,
+              85,
+              1,
+              86,
+              16,
+              545766264832,
+              30,
+              2748,
+              31,
+              1536,
+              32,
+              1073741824,
+              33,
+              801
+            ],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 207
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "pc.elf",
+          "sha256": "015434c5080f544016678b0fc2703aadc30997b808afad670e3d18d7d0525353",
+          "ksim": {
+            "window": [
+              4199024,
+              0,
+              4199040,
+              97,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 292
+        },
+        {
+          "label": "count.elf",
+          "sha256": "015434c5080f544016678b0fc2703aadc30997b808afad670e3d18d7d0525353",
+          "ksim": {
+            "window": [
+              4199024,
+              385,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 385
+        },
+        {
+          "label": "saved.elf",
+          "sha256": "c730210aeb97ae784f3c03606880fe876dc579d58c64b34efe84b18e69b9b17b",
+          "ksim": {
+            "window": [
+              4199024,
+              0,
+              0,
+              0,
+              0
+            ],
+            "maps": [
+              20480,
+              545766264832,
+              80
+            ],
+            "regs": [
+              0,
+              85,
+              1,
+              86,
+              16,
+              545766264832,
+              30,
+              2748,
+              31,
+              1536,
+              32,
+              1073741824,
+              33,
+              801
+            ],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 207
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "pc.elf",
+          "sha256": "015434c5080f544016678b0fc2703aadc30997b808afad670e3d18d7d0525353",
+          "ksim": {
+            "window": [
+              4199024,
+              0,
+              4199040,
+              97,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 292
+        },
+        {
+          "label": "count.elf",
+          "sha256": "015434c5080f544016678b0fc2703aadc30997b808afad670e3d18d7d0525353",
+          "ksim": {
+            "window": [
+              4199024,
+              385,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 385
+        },
+        {
+          "label": "saved.elf",
+          "sha256": "c730210aeb97ae784f3c03606880fe876dc579d58c64b34efe84b18e69b9b17b",
+          "ksim": {
+            "window": [
+              4199024,
+              0,
+              0,
+              0,
+              0
+            ],
+            "maps": [
+              20480,
+              545766264832,
+              80
+            ],
+            "regs": [
+              0,
+              85,
+              1,
+              86,
+              16,
+              545766264832,
+              30,
+              2748,
+              31,
+              1536,
+              32,
+              1073741824,
+              33,
+              801
+            ],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 207
+        },
+        {
+          "label": "chase.elf",
+          "sha256": "5b1c2e92244f3ce6806261e4a92924ca069e0dce93cacad566f90994f82f1171",
+          "ksim": {
+            "window": [
+              4199040,
+              771,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 771
+        },
+        {
+          "label": "pc.elf",
+          "sha256": "015434c5080f544016678b0fc2703aadc30997b808afad670e3d18d7d0525353",
+          "ksim": {
+            "window": [
+              4199024,
+              0,
+              4199040,
+              97,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 292
+        },
+        {
+          "label": "count.elf",
+          "sha256": "015434c5080f544016678b0fc2703aadc30997b808afad670e3d18d7d0525353",
+          "ksim": {
+            "window": [
+              4199024,
+              385,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 385
+        },
+        {
+          "label": "saved.elf",
+          "sha256": "c730210aeb97ae784f3c03606880fe876dc579d58c64b34efe84b18e69b9b17b",
+          "ksim": {
+            "window": [
+              4199024,
+              0,
+              0,
+              0,
+              0
+            ],
+            "maps": [
+              20480,
+              545766264832,
+              80
+            ],
+            "regs": [
+              0,
+              85,
+              1,
+              86,
+              16,
+              545766264832,
+              30,
+              2748,
+              31,
+              1536,
+              32,
+              1073741824,
+              33,
+              801
+            ],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          },
+          "expected_insts": 207
+        }
+      ],
+      "initrd": "37cda60ce686873da01669715c21fd4752ee3076c34c729470dc9aa5d87da267"
+    }
+  },
+  "runtime": "37ca07b55da2c0843d6670bb0693d21159236e0c6b74526f531abaeeaab51bfd  boot.arm64\n8225e8a73c7a938e43567b0d13a06e989bf2ffc80a1b45ea459050aa129276dc  gem5.opt.gz\n325f1d0000d54af92f811bc79e42d60f0d7bf725b22875185aa2d1e6a997c93b  vmlinux.gz\n685fc4c936dd24e1d93dfbbec6774e749dc5ec63c76bfdbfa2ca16bd6d820ff0  slice-init\n",
+  "rms": true,
+  "hw_group": true
+}

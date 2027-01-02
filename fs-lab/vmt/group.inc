@@ -48,15 +48,24 @@ void groupDispatch(uint32_t next)
 const bool groupMode=std::getenv("VMT_FS_GROUP") != nullptr;
 uint32_t logical() { return executing ? executing : sliceOwner; }
 
+}
+#include "cpu/o3/rms.inc"
+namespace {
 Addr changeRoot(CPU *cpu, uint32_t next)
 {
     auto &m=members.at(next);
     std::cout<<"HW_SWAP "<<logical()<<" "<<next<<" "<<curTick()<<std::endl;
+    if (rmsMode) {
+        closeService();
+        ledger.start(sliceOwner,next,curTick());
+    }
+    auto prior=executing;
     executing=next;
     selected=0;
     cpu->setMiscReg(ArmISA::MISCREG_TTBR0_EL1,m.root0,0);
     cpu->setMiscReg(ArmISA::MISCREG_TTBR1_EL1,m.root1,0);
     transferring=true;
+    if (rmsMode) return emitRms(cpu,prior,next,m.resume,false);
     return m.restore;
 }
 }
@@ -68,6 +77,7 @@ void groupInterrupt(CPU *cpu)
 {
     if (!executing || inGroupIrq) return;
     const auto &owner=members.at(sliceOwner);
+    if (rmsMode) closeService();
     inGroupIrq=true;
     cpu->setMiscReg(ArmISA::MISCREG_TTBR0_EL1,owner.root0,0);
     cpu->setMiscReg(ArmISA::MISCREG_TTBR1_EL1,owner.root1,0);
@@ -83,8 +93,9 @@ void groupMiss(Addr pa, Tick when)
 Addr groupCheck(CPU *cpu,const DynInstPtr &inst,FsVmtTable &table,
                  uint64_t age)
 {
-    if (inGroupIrq || !executing || transferring || !members.at(executing).progress)
+    if (injecting || inGroupIrq || !executing || transferring || !members.at(executing).progress)
         return 0;
+    if (rmsMode && ledger.expired(curTick())) return 0;
     auto miss=misses.find(inst->physEffAddr>>6);
     if (miss==misses.end() || miss->second.first+age*cpu->clockPeriod()<curTick()
         || miss->second.second>curTick())
@@ -100,6 +111,15 @@ Addr groupCheck(CPU *cpu,const DynInstPtr &inst,FsVmtTable &table,
         auto &old=members.at(executing);
         if (peer.wait || peer.done || peer.root0==old.root0)
             continue;
+        if (tentative.fence) {
+            tentative.seq=inst->seqNum;
+            tentative.pc=inst->pcState().instAddr();
+            tentative.to=id;
+            tentative.start=miss->second.first;
+            tentative.notify=miss->second.second;
+            tentative.decision=curTick();
+            return emitRms(cpu,executing,id,peer.resume,false);
+        }
         selected=id;
         old.resume=inst->pcState().instAddr();
         old.progress=false;
@@ -109,6 +129,7 @@ Addr groupCheck(CPU *cpu,const DynInstPtr &inst,FsVmtTable &table,
         std::cout<<"HW_MISS "<<executing<<" "<<id<<" "<<old.wait<<" "
                  <<miss->second.first<<" "<<miss->second.second<<" "
                  <<curTick()<<std::endl;
+        if (rmsMode) return changeRoot(cpu,id);
         return old.save;
     }
     return 0;

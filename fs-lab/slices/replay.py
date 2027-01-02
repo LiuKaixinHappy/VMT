@@ -5,12 +5,13 @@ from pathlib import Path
 FS=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(FS.parent/'runner'),str(FS)]
 import ksim
+from rms_events import rms_events
 from workloads import load_suite, check_elf, require
 from initramfs import pack
 from suite import validate, VARIANTS, digest
 
 def manifest(root,n,insts=None,end_pc=None,end_hits=None,start=False):
-    plan,_=load_suite(root,n)
+    plan,_=load_suite(root,n,pattern_limit=16)
     require(plan,"no workload batches")
     if not (root/'ksim.json').exists() and insts is None and end_pc is None:
         require(not end_hits,'--end-hits requires --end-pc')
@@ -19,8 +20,18 @@ def manifest(root,n,insts=None,end_pc=None,end_hits=None,start=False):
                 job['ksim']=ksim.prepare(Path(job['elf']),dict(start_at_entry=start,end_marker=True))
     else:
         ksim.configure(root,plan,insts,end_pc,end_hits,start)
+    paths={}
+    if (root/'paths.json').is_file():
+        paths=json.loads((root/'paths.json').read_text())
+    elif (root/'evidence.json').is_file() and 'top16' in plan:
+        rows=json.loads((root/'evidence.json').read_text())
+        paths={r['instance']+'.elf':r['path'] for r in rows}
+    if paths:
+        require(n==len(paths), 'pass a worker count matching the independent path manifest')
     for batch in plan.values():
         for row in batch:
+            if paths:
+                row['expected_path']=int(paths[Path(row['elf']).name],0)
             require(Path(row['cwd'])==root, 'FS snapshot replay requires default cwd')
     return plan
 
@@ -172,6 +183,8 @@ def measured(folder,variant,jobs):
         cfg=job['ksim']
         entry,budget,end,hits,resume=cfg['window']
         expected=entry if cfg['start_at_entry'] else (resume or start+4)
+        require(path==job.get('expected_path',path),
+                f'{folder}: independent instruction path mismatch for worker {idx}')
         require(tid==pid and begin==pc==expected and count>0 and
                 (start==0)==cfg['start_at_entry'] and
                 (cfg['entry_word']!=ksim.DUMP or start==entry) and
@@ -189,6 +202,9 @@ def measured(folder,variant,jobs):
              ctxt=int(ctxt[0]))
     row,=validate(folder,variant,'slice',n,1,slice_observation=obs)
     row.update(hardware_events(inside,{t[1] for t in tasks},variant))
+    if 'RMS_' in inside or 'mem=511M' in (folder/'config.json').read_text():
+        row.update(rms_events(inside,{t[1] for t in tasks}))
+        require(row['rmsStreams']==row['hwSwaps'], 'unmatched physical transfers')
     return row,info
 
 def write_json(file,data):
@@ -202,6 +218,8 @@ def export(out,meta):
             row,proc=measured(out/key/v,v,item['jobs'])
             if meta.get('hw_group'):
                 require(row['requests']==0,'unexpected scheduling trap in group')
+            if meta.get('rms'):
+                require('rmsStreams' in row, 'missing reserved memory')
             if v=='B0': base=row
             require(row['checksum']==base['checksum'],f'{key}/{v}: path differs from B0')
             row.update(name=key,speedup=base['cycles']/row['cycles'])
@@ -231,6 +249,7 @@ def runtime(lab):
     (lab/'boot.arm64').write_bytes((rt/'boot.arm64').read_bytes())
 
 def run(args):
+    if args.rms: args.hw_group=True
     if args.verify:
         out=args.verify.resolve(strict=True)
         return export(out,json.loads((out/'experiment.json').read_text()))
@@ -259,6 +278,7 @@ def run(args):
     with tempfile.TemporaryDirectory(dir=out,prefix='runtime-') as tmp:
         lab=Path(tmp)
         runtime(lab)
+        meta['rms']=args.rms
         meta['hw_group']=args.hw_group
         write_json(out/'experiment.json',meta)
         for index,(label,batch) in enumerate(plan.items(),1):
@@ -267,7 +287,7 @@ def run(args):
             folder.mkdir()
             cpio=archive(batch,args.hw_group)
             (lab/'init.cpio').write_bytes(cpio)
-            jobs=[{k:r[k] for k in ('label','sha256','ksim','expected_insts') if k in r} for r in batch]
+            jobs=[{k:r[k] for k in ('label','sha256','ksim','expected_insts','expected_path') if k in r} for r in batch]
             meta['cases'][key]=dict(label=label,jobs=jobs,initrd=hashlib.sha256(cpio).hexdigest())
             write_json(out/'experiment.json',meta)
             print(key,label,flush=True)
@@ -277,6 +297,7 @@ def run(args):
                 cmd=['docker','run','--rm','--platform','linux/arm64','--network=none','--ulimit','core=0',
                      '-e','VMT_FS_KSIM=1','-e',f'SLICE_MAX_TICKS={args.max_ticks}','-v',f'{lab}:/lab:ro','-v',f'{FS}:/cfg:ro',
                      '-v',f'{path}:/out','-w','/lab',image,'bash','/cfg/one.sh',v,'slice',str(args.workers),'1','/out']
+                if args.rms: cmd[2:2]=['-e','VMT_FS_RMS=1']
                 if args.hw_group: cmd[2:2]=['-e','VMT_FS_GROUP=1']
                 print('START',key,v,flush=True)
                 if subprocess.run(cmd).returncode:
@@ -291,6 +312,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('inputs',type=Path,nargs='?')
     p.add_argument('--verify',type=Path,help='recheck an existing output directory without Docker')
+    p.add_argument('--rms',action='store_true',help='enable hardware group with physical register store and O3 injection')
     p.add_argument('--hw-group',action='store_true',help='trusted bounded EL0 snapshots only')
     p.add_argument('--roi',action='store_true')
     p.add_argument('--workers',type=int,default=16)
@@ -353,6 +375,29 @@ if (sc.length>1) for(const v of vs)
   for(const key of ['hwSaveP50','hwRemainingP50','hwMarginP50']) all[v][key]='—';
 const get=(s,v)=>""")
         template=template.replace("committed:['提交指令'", "hwSwaps:['硬件交接','含组内轮转和归还。'],committed:['提交指令'")
+    if meta.get('rms'):
+        template=template.replace('组内硬件调度 · EEVDF、VMT 与 KCC','物理现场区与硬件调度 · ARM O3')
+        replace_block('<div class="panel box"><h3>进程 A','<div class="panel box"><h3>KCC',"""
+<div class="panel box"><h3>一次跨进程交接</h3>
+<ol><li>Linux 6.12 通过注册、唤醒和切换事件给出候选及调度额度。硬件在驻留且就绪的任务中轮转。L2 缺失通知按物理行匹配，延迟为标签查询加 3 周期。</li>
+<li>撤销触发读和更年轻的指令，保留原访存请求。队首以外可向前检查最多 64 条 ROB 指令。旧指令继续执行，新的寄存器操作可推测进入流水线。更老的错误路径触发原生重命名回滚，取消尚未提交的交接。切换页表前禁止从新进程取指。</li>
+<li>512 MiB 中 Linux 可用上限 511 MiB。最高 1 MiB 是物理 RMS，帧为 4 KiB，按进程错开缓存行。初始化在计时外。保存脏寄存器，恢复双方历史写入、脏位和初始值差异的并集。SP 总是恢复，TLS、FP 控制和页表由控制器处理。普通切换不执行用户态保存函数。</li>
+<li>内部读写跳过指令缓存和 ISA 解码，经 O3 前端队列、重命名、ROB、IQ、LSQ 和数据缓存执行。新进程的无依赖指令可与恢复重叠。内部指令不计入切片工作量。</li>
+<li>在 Linux update_curr 路径中，按载体和借用进程结算执行时间，更新实际执行者的虚拟运行时间和截止时间。组外调度仍由 EEVDF 决定。组内 IRQ 可挂起后恢复，已进入的内部操作批次会延后 IRQ。</li></ol>
+<p>仅覆盖单 CPU、单公平队列、固定页表及 TLS、无系统调用的可信 AArch64 用户切片。没有跨核迁移、信号和通用缺页移交。这里的硬件为时序仿真模型，RMS 通过 Linux 内存上限与内部操作类型限制访问，未验证恶意内核或 DMA 隔离。</p></div>
+""")
+        template=template.replace(" block(['kccSaveComplete'", """
+ block(['rmsStreams','rmsStores','rmsLoads','rmsReentries','rmsOverlaps','rmsPartial','rmsAborts','rmsBudget'],['交接批次','保存操作','恢复操作','重新进入','执行重叠','非队首提交','推测撤销','额度归还'],'保存和恢复按成功交接中的寄存器操作计数。重新进入为 Linux 重新调度后完整恢复，单独统计。执行重叠指最后一次恢复响应之前，IEW 已取出至少一条未标为撤销的新用户指令，允许随后被撤销。','V')+
+ block(['rmsTicks','rmsCharged','rmsReceipts'],['借用时间 ps','内核转账 ns','确认次数'],'按任务对累计，Linux 以整数纳秒结算。每对不足 1 ns 的余数保留。复核会拒绝重复结算、超过借用额度或未结清整纳秒的结果。','V')+
+ block(['kccSaveComplete'""")
+        template=template.replace('每个进程的现场页偏移相同，16 份现场可能竞争 8 路 L1D 的同一缓存组。','物理现场按帧错开缓存行，仍与程序共享 L1D 和 L2。')
+        template=template.replace('硬件交接包含完成后归还。','硬件交接包含完成和额度到期后的归还。')
+        template=template.replace('交接 P50 未包含新进程恢复阶段。','交接 P50 截止到页表更换，未要求新进程完成恢复。')
+        template=template.replace('VMT 最高 · ','VMT 最快 · ')
+        template=template.replace(
+            "hwSwaps:['硬件交接'", "rmsPartial:['非队首提交','推测交接最终生效的次数。'],rmsOverlaps:['执行重叠','新进程进入执行阶段早于最后一个恢复响应。'],rmsCharged:['已结算 ns','Linux 把借用时间转给实际执行者。'],hwSwaps:['硬件交接'")
+        if any('expected_path' in j for c in cases.values() for j in c['jobs']):
+            template=template.replace('每组运行相同的工作进程', '真实 pytest 单文件收集阶段。按每条切片的实际长度独立校验 Unicorn 提交路径。未覆盖完整任务。每组运行相同的工作进程')
     cmd=escape(shlex.join(['./run-fs.sh',*meta['argv']])).replace('@@DATA@@','&#64;&#64;DATA&#64;&#64;')
     names={'total':'全部合计'}
     index=''
@@ -365,7 +410,7 @@ const get=(s,v)=>""")
             active=max(candidates,key=lambda r:r['hwSwaps'])
             note=(f"交接最多的 {active['variant']} 共交接 {active['hwSwaps']:,} 次，"
                   f"页表切换后至原读返回的中位间隔为 {active['hwMarginP50']:g} 周期。"
-                  "这段时间还需容纳恢复和重新取指。" if active['hwSwaps'] else
+                  + ("恢复可与访存重叠，见执行重叠列。" if meta.get("rms") else "这段时间还需容纳恢复和重新取指。") if active['hwSwaps'] else
                   "本批未发生硬件交接，无法测量切换的净收益。")
             label+=f'<br><small>{note}</small>'
         index+=f'<tr><td>{key} · {label}</td><td>{b["units"]:,}</td><td>{b["osSwitches"]}</td><td>{b["osTickSwitches"]}</td></tr>'

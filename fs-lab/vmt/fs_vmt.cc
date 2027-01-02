@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include <cstdlib>
 #include <deque>
+#include <bitset>
+#include "cpu/o3/account.hh"
+#include "arch/arm/regs/cc.hh"
+#include "arch/arm/regs/vec.hh"
+#include "mem/translating_port_proxy.hh"
+#include "mem/packet_access.hh"
+#include "sim/system.hh"
 #include <iostream>
 #include "cpu/o3/fs_vmt.hh"
 
@@ -87,7 +94,10 @@ FsVmt::event(uint64_t val)
         if (table.select(tag, false))
             ++stats.evictions;
         break;
-      case 2: table.revoke(tag); break;
+      case 2:
+        if (rmsMode) releaseRms(cpu,tag);
+        table.revoke(tag);
+        break;
       case 3: table.wake(tag); break;
       case 4: // unconditionally observed real Linux context switch
         ++stats.osSwitches;
@@ -107,6 +117,9 @@ FsVmt::event(uint64_t val)
         }
         if (table.select(tag, blocked))
             ++stats.evictions;
+        break;
+      case 8:
+        if (rmsMode && sliceOwner) ledger.grant(sliceOwner,tag);
         break;
       case 5: ++stats.accepted; break;
       case 6: ++stats.rejected; nominated = 0; break;
@@ -131,6 +144,26 @@ FsVmt::retire(const DynInstPtr &inst)
         return;
     // ORR XZR,XZR,X0,LSL #47. Observe after retirement so the payload is
     // architectural and no speculative instruction can alter the table.
+    if (rmsMode && ArmISA::currEL(tc)==ArmISA::EL1) {
+        const auto op=uint32_t(inst->staticInst->getEMI());
+        if (op==0xaa1fa000) {
+            auto token=cpu->getArchReg(ArmISA::int_reg::x(0),tid);
+            if ((token>>48)==0x564d) {
+                accountOwner=uint32_t(token);
+                auto value=ledger.read(accountOwner);
+                cpu->setArchReg(ArmISA::int_reg::x(0),value,tid);
+                if (value) std::cout<<"RMS_READ "<<accountOwner<<" "
+                    <<(value>>32)<<" "<<uint32_t(value)<<std::endl;
+            }
+        } else if (op==0xaa00a3ff && accountOwner) {
+            auto value=cpu->getArchReg(ArmISA::int_reg::x(0),tid);
+            fatal_if(!ledger.ack(accountOwner,value>>32,uint32_t(value)),
+                     "invalid fair scheduler debit");
+            std::cout<<"RMS_ACK "<<accountOwner<<" "<<(value>>32)<<" "
+                     <<uint32_t(value)<<std::endl;
+            accountOwner=0;
+        }
+    }
     if (uint32_t(inst->staticInst->getEMI()) == 0xaa00bfff &&
         ArmISA::currEL(tc) == ArmISA::EL1 && ArmISA::inAArch64(tc))
         event(cpu->getArchReg(ArmISA::int_reg::x(0), tid));
@@ -151,6 +184,8 @@ FsVmt::sent(const DynInstPtr &inst, const void *req)
 void
 FsVmt::response(const DynInstPtr &inst, const void *req)
 {
+    if (tentative.fence && tentative.seq==inst->seqNum)
+        tentative.returned=curTick();
     if (pending.count(inst->seqNum)) {
         auto id=pending.at(inst->seqNum);
         if (members.at(id).wait==inst->seqNum) members.at(id).wait=0;

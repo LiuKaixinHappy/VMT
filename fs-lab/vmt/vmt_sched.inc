@@ -5,7 +5,7 @@
  */
 enum fs_vmt_event {
 	FSV_REGISTER = 1, FSV_REVOKE, FSV_WAKE, FSV_SWITCH,
-	FSV_ACCEPT, FSV_REJECT, FSV_RETAIN,
+	FSV_ACCEPT, FSV_REJECT, FSV_RETAIN, FSV_GRANT,
 };
 
 static __always_inline void fs_vmt_emit(unsigned int event, u32 tid, u64 flags)
@@ -94,6 +94,8 @@ static __always_inline void fs_vmt_pick(struct task_struct *prev,
 			    flags);
 	else if (prev->fs_vmt_pending)
 		fs_vmt_emit(FSV_RETAIN, prev->pid, 0);
-	prev->fs_vmt_pending = false;
+	if (prev != next && next->fs_vmt_registered)
+        fs_vmt_emit(FSV_GRANT, min_t(u64, next->se.slice, 0x3fffff), 0);
+    prev->fs_vmt_pending = false;
 	prev->fs_vmt_tick = false;
 }

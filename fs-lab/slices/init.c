@@ -24,8 +24,8 @@ static void arm_window(U first)
 {
     register U a asm("x0")=0x4b53494d, b asm("x1")=first, c asm("x2")=cfg.budget,
                d asm("x3")=cfg.end, e asm("x4")=cfg.hits, f asm("x5")=(U)finished,
-               g asm("x6")=slot, h asm("x7")=(U)save_group, i asm("x8")=(U)restore_group;
-    asm volatile(".inst 0xaa00bbff"::"r"(a),"r"(b),"r"(c),"r"(d),"r"(e),"r"(f),"r"(g),"r"(h),"r"(i):"memory");
+               g asm("x6")=slot, h asm("x7")=(U)save_group, i asm("x8")=(U)restore_group, j asm("x9")=(U)frame;
+    asm volatile("dsb ish\n .inst 0xaa00bbff"::"r"(a),"r"(b),"r"(c),"r"(d),"r"(e),"r"(f),"r"(g),"r"(h),"r"(i),"r"(j):"memory");
 }
 
 static void trap(int sig, siginfo_t *si, void *ctx)

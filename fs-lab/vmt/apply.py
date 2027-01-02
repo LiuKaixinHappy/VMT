@@ -33,14 +33,15 @@ def slice_hooks(ed, root):
     o = root / "src/cpu/o3"
     ed.files[o / "ksim.inc"] = (HERE / "ksim.inc").read_text()
     ed.after(o / "commit.cc", "namespace o3\n{\n",
-             "void groupInterrupt(CPU *);\nAddr sliceRedirect(CPU *, const DynInstPtr &);\n")
+             "void groupInterrupt(CPU *);\nAddr sliceRedirect(CPU *, const DynInstPtr &,Addr);\n")
     ed.before(o / "commit.cc", "                if (drainPending) {\n", """
                 if (FullSystem) {
-                    if (auto target = sliceRedirect(cpu, head_inst)) {
+                    if (auto target = sliceRedirect(cpu, head_inst,pc[tid]->instAddr())) {
                         pc[tid]->set(target);
                         squashAfter(tid, head_inst);
                         break;
                     }
+                    rmsResolve(cpu,head_inst->seqNum);
                 }
 """)
     ed.after(root / "src/arch/arm/decoder.cc", "    ExtMachInst this_emi(emi);\n", """
@@ -62,6 +63,60 @@ def hardware_hooks(ed, root):
     ed.files[o / "group.inc"]=(HERE / "group.inc").read_text()
     ed.before(o / "commit.cc", "        cpu->processInterrupts(cpu->getInterrupts());\n",
               "        groupInterrupt(cpu);\n")
+    ed.files[o / "account.hh"]=(HERE / "account.hh").read_text()
+    ed.files[o / "partial.inc"]=(HERE / "partial.inc").read_text()
+    ed.files[o / "rms.inc"]=(HERE / "rms.inc").read_text()
+    ed.after(o / "commit.cc", "namespace o3\n{\n", """bool rmsBusy();
+void rmsAbort();
+void rmsResolve(CPU*,uint64_t);
+DynInstPtr rmsPartial(CPU*,const DynInstPtr&,const DynInstPtr&,Addr&);
+""")
+    ed.after(o / "commit.cc","            youngestSeqNum[tid] = squashed_inst;\n",
+             "            rmsAbort();\n")
+    ed.before(o / "commit.cc","        cpu->trap(inst_fault, tid,\n","        rmsAbort();\n")
+    ed.after(o / "commit.cc","Commit::propagateInterrupt()\n{\n","    if (rmsBusy()) return;\n")
+    ed.after(o / "lsq.cc", "namespace o3\n{\n", "bool rmsPhysical(const DynInstPtr &,Addr);\nvoid validateRms(const DynInstPtr &,Addr);\n")
+    ed.before(o / "lsq.cc", "    _fault.push_back(fault);\n    numInTranslationFragments = 0;\n",
+              "    if (fault==NoFault) validateRms(_inst,request->getPaddr());\n")
+    ed.before(o / "lsq.cc", "    _fault[i] = fault;\n",
+              "    if (fault==NoFault) validateRms(_inst,req->getPaddr());\n")
+    ed.after(o / "lsq.cc", "    numInTranslationFragments++;\n", """
+    if (rmsPhysical(_inst,req(i)->getVaddr())) {
+        req(i)->setPaddr(req(i)->getVaddr());
+        finish(NoFault,req(i),_inst->thread->getTC(),
+               isLoad()?BaseMMU::Read:BaseMMU::Write);
+        return;
+    }
+""")
+    ed.after(o / "iew.cc","namespace o3\n{\n","void rmsIssue(const DynInstPtr &);\n")
+    ed.after(o / "iew.cc","        DynInstPtr inst = instQueue.getInstToExecute();\n","        rmsIssue(inst);\n")
+    ed.after(o / "fetch.cc","namespace o3\n{\n","StaticInstPtr rmsDecode(Addr);\nbool rmsHold(Addr);\n")
+    ed.before(o / "fetch.cc","    // If returning from the delay of a cache miss, then update the status\n", """
+    // Already decoded internal operations. Do not fetch synthetic addresses.
+    if (rmsHold(this_pc.instAddr())) {
+        cpu->activityThisCycle();
+        return;
+    }
+    if (auto op=rmsDecode(this_pc.instAddr())) {
+        fatal_if(decoupledFrontEnd,"RMS needs coupled front end");
+        if (fetchStatus[tid]!=Running && fetchStatus[tid]!=IcacheAccessComplete) return;
+        fetchStatus[tid]=Running;
+        while (op && numInst<fetchWidth && fetchQueue[tid].size()<fetchQueueSize) {
+            std::unique_ptr<PCStateBase> next(this_pc.clone());
+            op->advancePC(*next);
+            auto uop=buildInst(tid,op,nullptr,this_pc,*next,false);
+            uop->setPredTaken(false);
+            uop->setPredTarg(*next);
+            uop->fetchTick=curTick();
+            ++numInst;
+            set(this_pc,*next);
+            op=rmsDecode(this_pc.instAddr());
+        }
+        fetchOffset[tid]=0;
+        cpu->activityThisCycle();
+        return;
+    }
+""")
     cache=root / "src/mem/cache/base.cc"
     ed.after(cache, "namespace gem5\n{\n", "namespace o3 { void groupMiss(Addr, Tick); }\n")
     ed.after(cache, "        satisfied = access(pkt, blk, lat, writebacks);\n",
@@ -100,10 +155,27 @@ def gem5(ed, root):
             !cpu->isThreadExiting(tid) && !executingHtmTransaction(tid) &&
             !rob->isEmpty(tid) && !iewStage->hasStoresToWB(tid)) {
             const auto &vmt_head = rob->readHeadInst(tid);
+            Addr redirect=0;
             if (auto dest = cpu->fsVmt.exchange(vmt_head)) {
                 set(pc[tid], vmt_head->pcState());
                 pc[tid]->set(dest);
                 squashFromTC(tid);
+            } else if (auto boundary=rmsPartial(cpu,vmt_head,rob->readTailInst(tid),redirect)) {
+                // Use normal IEW/rename squash recovery, preserving the prefix.
+                const auto keep=boundary->seqNum;
+                youngestSeqNum[tid]=keep;
+                rob->squash(keep,tid);
+                changedROBNumEntries[tid]=true;
+                auto &info=toIEW->commitInfo[tid];
+                info.doneSeqNum=keep;
+                info.squash=true;
+                info.robSquashing=true;
+                info.mispredictInst=nullptr;
+                info.squashInst=boundary;
+                set(info.pc,boundary->pcState());
+                info.pc->set(redirect);
+                commitStatus[tid]=ROBSquashing;
+                cpu->activityThisCycle();
             } else if (auto vmt_fault = cpu->fsVmt.check(vmt_head)) {
                 set(pc[tid], vmt_head->pcState());
                 thread[tid]->noSquashFromTC = true;
@@ -138,7 +210,20 @@ def gem5(ed, root):
 """)
 
 
+def fair_hooks(ed, root):
+    fair=root / "kernel/sched/fair.c"
+    ed.before(fair,"static void update_curr(struct cfs_rq *cfs_rq)\n{\n",
+              (HERE / "fair.inc").read_text()+"\n")
+    ed.before(fair,"\tcurr->vruntime += calc_delta_fair(delta_exec, curr);\n",
+              "\tu64 borrowed = fs_group_account(cfs_rq, curr, delta_exec);\n")
+    ed.replace(fair, "calc_delta_fair(delta_exec, curr);",
+               "calc_delta_fair(delta_exec - borrowed, curr);")
+    ed.replace(fair, "\t\tupdate_curr_task(p, delta_exec);",
+               "\t\tupdate_curr_task(p, delta_exec - borrowed);")
+
+
 def linux(ed, root):
+    fair_hooks(ed, root)
     core = root / "kernel/sched/core.c"
     sched = root / "include/linux/sched.h"
     entry = root / "arch/arm64/kernel/entry-common.c"

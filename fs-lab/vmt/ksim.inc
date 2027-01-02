@@ -11,10 +11,25 @@ std::unordered_map<uint32_t, Slice> windows;
 }
 
 #include "cpu/o3/group.inc"
+#include "cpu/o3/partial.inc"
 
 Addr
-sliceRedirect(CPU *cpu, const DynInstPtr &inst)
+sliceRedirect(CPU *cpu, const DynInstPtr &inst,Addr successor)
 {
+    if (rmsMode && executing && !inGroupIrq) {
+        auto addr=inst->pcState().instAddr();
+        if (injecting && dynamic_cast<const RmsOp*>(inst->staticInst.get())) {
+            static_cast<const RmsOp*>(inst->staticInst.get())->audit();
+            if (!--outstandingOps) {
+                std::cout<<"RMS_END "<<serial<<" "<<firstIssue<<" "
+                         <<lastRestore<<" "<<curTick()<<std::endl;
+                injecting=false;
+                stream.clear();
+            }
+            return 0;
+        }
+        if (!transferring && !(addr>>63)) markDirty(inst,frames.at(executing).dirty);
+    }
     if (!sliceMode || !sliceOwner ||
         (inst->isMicroop() && !inst->isLastMicroop()))
         return 0;
@@ -28,6 +43,7 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst)
         auto &m=members.at(executing);
         cpu->setMiscReg(ArmISA::MISCREG_TTBR0_EL1,m.root0,tid);
         cpu->setMiscReg(ArmISA::MISCREG_TTBR1_EL1,m.root1,tid);
+        if (rmsMode) ledger.start(sliceOwner,executing,curTick());
         inGroupIrq=false;
         std::cout<<"HW_ERET "<<sliceOwner<<" "<<executing<<" "<<curTick()<<std::endl;
         // Redirect even if the return PC is unchanged. Discard fetched
@@ -47,6 +63,7 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst)
                 cpu->readMiscRegNoEffect(ArmISA::MISCREG_TTBR1_EL1,0),
                 reg(7),reg(8),reg(1)});
             ring.push_back(sliceOwner);
+            if (rmsMode) seedRms(cpu,sliceOwner,reg(9));
         }
         return 0;
     }
@@ -59,6 +76,9 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst)
         auto &m=members.at(sliceOwner);
         if (m.done) return windows.at(sliceOwner).finish;
         executing=sliceOwner;
+        if (rmsMode) ledger.start(sliceOwner,executing,curTick());
+        if (rmsMode && frames.at(sliceOwner).saved)
+            return emitRms(cpu,0,sliceOwner,m.resume,true);
         transferring=true;
         return m.restore;
     }
@@ -80,6 +100,15 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst)
     if (!s.active && addr != s.begin)
         return 0;
     s.active = true;
+    // Optional diagnostics for short, trusted correctness tests only.
+    static const bool trace=std::getenv("VMT_RMS_DEBUG")!=nullptr;
+    if (trace && s.count<256) {
+        std::cout<<"RMSPC "<<logical()<<" "<<s.count<<" "<<std::hex
+                 <<addr<<" "<<successor<<" "<<op;
+        for (int j=0;j<31;j++) std::cout<<" "<<reg(j);
+        std::cout<<" "<<cpu->getArchReg(ArmISA::int_reg::Sp0,tid)
+                 <<std::dec<<std::endl;
+    }
     if (groupMode && executing && inst->isLoad())
         members.at(executing).progress=true;
     const bool marker = op == 0xaa1ffbff;
@@ -89,8 +118,16 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst)
     }
     fatal_if(marker && (s.budget || s.end), "ksim premature END");
     if (!marker && !(s.budget && s.count==s.budget) &&
-        !(s.end && s.end==addr && ++s.seen==s.hits))
+        !(s.end && s.end==addr && ++s.seen==s.hits)) {
+        if (rmsMode && executing!=sliceOwner && !injecting &&
+            ledger.expired(curTick())) {
+            members.at(executing).resume=successor;
+            std::cout<<"RMS_BUDGET "<<executing<<" "<<sliceOwner<<std::endl;
+            return changeRoot(cpu,sliceOwner);
+        }
         return 0;
+    }
+    rmsAbort();
     const Addr finish = s.finish;
     std::cout << "KSIM_RETIRE " << s.index << " " << logical() << " "
               << s.begin << " " << addr << " " << s.count << " " << s.path
@@ -98,6 +135,7 @@ sliceRedirect(CPU *cpu, const DynInstPtr &inst)
     if (groupMode && executing) {
         members.at(executing).done=true;
         if (executing!=sliceOwner) return changeRoot(cpu,sliceOwner);
+        if (rmsMode) closeService();
         executing=0;
     }
     windows.erase(i);

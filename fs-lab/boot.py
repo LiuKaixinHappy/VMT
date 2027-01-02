@@ -37,6 +37,8 @@ s.workload = ArmFsLinux(object_file=os.path.abspath(a.kernel),
     command_line='console=ttyAMA0 earlycon=pl011,0x1c090000 rdinit=/init nokaslr '
     'maxcpus=1 loglevel=5 panic=-1 random.trust_cpu=on '
     f'agent_workers={a.workers} agent_mode={a.mode} agent_scale={a.scale}')
+if os.getenv('VMT_FS_RMS'):
+    s.workload.command_line = str(s.workload.command_line) + ' mem=511M'
 if a.bootloader:
     s.realview.setupBootLoader(s, None, [os.path.abspath(a.bootloader)])
 if a.require_registration:

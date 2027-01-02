@@ -1,0 +1,113 @@
+{
+  "planned": 1,
+  "workers": 4,
+  "image": "vmt-runtime:python3.12.13-arm64-57cd7c3a7a27",
+  "argv": [
+    "tests/rms",
+    "--roi",
+    "--rms",
+    "--workers",
+    "4",
+    "--jobs",
+    "9"
+  ],
+  "cases": {
+    "S001": {
+      "label": "precision",
+      "jobs": [
+        {
+          "label": "17.elf",
+          "sha256": "185ad349dfade88abb32de90a2502670423d0cdcb82e0cd25b86f5288d5b7561",
+          "ksim": {
+            "window": [
+              4202496,
+              0,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [
+              1,
+              17,
+              33,
+              17
+            ],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          }
+        },
+        {
+          "label": "43.elf",
+          "sha256": "146bb37ce7395191a4b3cd2796198e912c8bef492d94b79bb1d5e729991bd931",
+          "ksim": {
+            "window": [
+              4202496,
+              0,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [
+              1,
+              43,
+              33,
+              43
+            ],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          }
+        },
+        {
+          "label": "17.elf",
+          "sha256": "185ad349dfade88abb32de90a2502670423d0cdcb82e0cd25b86f5288d5b7561",
+          "ksim": {
+            "window": [
+              4202496,
+              0,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [
+              1,
+              17,
+              33,
+              17
+            ],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          }
+        },
+        {
+          "label": "43.elf",
+          "sha256": "146bb37ce7395191a4b3cd2796198e912c8bef492d94b79bb1d5e729991bd931",
+          "ksim": {
+            "window": [
+              4202496,
+              0,
+              0,
+              0,
+              0
+            ],
+            "maps": [],
+            "regs": [
+              1,
+              43,
+              33,
+              43
+            ],
+            "entry_word": 4282450192,
+            "start_at_entry": false
+          }
+        }
+      ],
+      "initrd": "e18e3448d735ca19ce4b6cd22ffdb407d8c1189b56d6a3e192930af54a6f32a0"
+    }
+  },
+  "runtime": "37ca07b55da2c0843d6670bb0693d21159236e0c6b74526f531abaeeaab51bfd  boot.arm64\n8225e8a73c7a938e43567b0d13a06e989bf2ffc80a1b45ea459050aa129276dc  gem5.opt.gz\n325f1d0000d54af92f811bc79e42d60f0d7bf725b22875185aa2d1e6a997c93b  vmlinux.gz\n685fc4c936dd24e1d93dfbbec6774e749dc5ec63c76bfdbfa2ca16bd6d820ff0  slice-init\n",
+  "rms": true,
+  "hw_group": true
+}

@@ -85,7 +85,7 @@ def discover(root):
     return files, {}
 
 
-def load_suite(root: Path, maximum: int):
+def load_suite(root: Path, maximum: int, pattern_limit=8):
     """Return the process queues and optional report descriptions separately."""
     root = root.resolve()
     manifest = root / "batches.json"
@@ -110,8 +110,8 @@ def load_suite(root: Path, maximum: int):
                 and not any(ord(c) < 32 for c in name), f"invalid workload label {name!r}")
         if isinstance(entries, str):
             entries = [entries]
-        require(isinstance(entries, list) and 1 <= len(entries) <= 8,
-                f"{name}: expected a pattern of 1 to 8 tasks")
+        require(isinstance(entries, list) and 1 <= len(entries) <= pattern_limit,
+                f"{name}: expected a pattern of 1 to {pattern_limit} tasks")
         pattern = []
         for entry in entries:
             record = {"elf": entry} if isinstance(entry, str) else entry
